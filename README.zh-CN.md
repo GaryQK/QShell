@@ -321,7 +321,7 @@ cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D w
 
 ### 发布版本
 
-本地构建不需要更新签名私钥。[发布工作流](.github/workflows/release.yml) 由 `v*` 标签触发，要求标签去掉 `v` 后与 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 的版本一致。发布草稿公开前请核对安装包、签名和 `latest.json`。配置与升级验证步骤见 [签名更新发布说明](docs/updates.zh-CN.md)。
+本地构建不需要更新签名私钥。[发布工作流](.github/workflows/release.yml) 由 `v*` 标签触发，要求标签去掉 `v` 后与 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 的版本一致。发布草稿公开前请核对安装包、签名和 `latest.json`。
 
 ## 许可证
 

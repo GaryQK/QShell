@@ -321,7 +321,7 @@ Integration tests that require real SSH servers are skipped by default. See [CON
 
 ### Publishing a release
 
-Local builds do not require an updater signing key. A `v*` tag triggers the [release workflow](.github/workflows/release.yml). The version after `v` must match `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`. Before publishing the draft, check the installers, signatures and `latest.json`. See the [signed release guide (Chinese)](docs/updates.zh-CN.md) for setup and upgrade verification.
+Local builds do not require an updater signing key. A `v*` tag triggers the [release workflow](.github/workflows/release.yml). The version after `v` must match `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`. Before publishing the draft, check the installers, signatures and `latest.json`.
 
 ## License
 
