@@ -34,6 +34,8 @@ cd src-tauri && cargo test -- --include-ignored
 
 The test servers listen on `127.0.0.1` only. Their passwords are public, so never expose them.
 
+To compare the speed of two Windows builds, run `pnpm perf path\to\qshell.exe` for each while the test servers are up. It leaves entries named `vault-key-…` in the Windows Credential Manager, which you can delete.
+
 To try the app without touching your own data, set `QSHELL_DATA_DIR` to an empty folder.
 
 ## Android

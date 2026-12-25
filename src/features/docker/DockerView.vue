@@ -6,7 +6,7 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import DockerOutput from "./DockerOutput.vue";
 import ContainerMetrics from "./ContainerMetrics.vue";
-import { sample, type History } from "@/lib/containerStats";
+import { complete, sample, type History } from "@/lib/containerStats";
 import { useDataStore } from "@/stores/data";
 import ContainerBackups from "./ContainerBackups.vue";
 import { condition, healthChanges, problem, type Condition } from "@/lib/containerHealth";
@@ -162,6 +162,7 @@ function resetStats() {
 function visible() {
   return ui.view === "docker" && tab.value === "containers" && data.vault?.unlocked && !document.hidden;
 }
+const readAt = new Map<string, number>();
 async function loadStats() {
   if (measuring || !visible() || !target.value || error.value) return;
   measuring = true;
@@ -172,9 +173,13 @@ async function loadStats() {
     for (let id = queue.shift(); id && token === generation && visible(); id = queue.shift()) {
       const previous = stats.value[id];
       try {
-        const value = await api.docker<Stats>(host, "GET", `/containers/${id}/stats?stream=false`);
+        // The first reading takes the engine a second or two. Later ones only
+        // need the current counters, as long as the previous ones are recent.
+        const recent = previous && Date.now() - (readAt.get(id) ?? 0) < 30_000;
+        const value = await api.docker<Stats>(host, "GET", `/containers/${id}/stats?stream=false${recent ? "&one-shot=true" : ""}`);
+        readAt.set(id, Date.now());
         if (token !== generation || !visible() || !containers.value.some(c => c.Id === id && c.State === "running")) continue;
-        if (stats.value[id] === previous) stats.value[id] = sample(value, previous);
+        if (stats.value[id] === previous) stats.value[id] = sample(recent ? complete(value, previous) : value, previous);
       } catch {
         if (token === generation) delete stats.value[id];
       }

@@ -1529,3 +1529,45 @@ mod nas_tests {
         assert!(matches!(result, Err(Error::Unsupported("Docker"))), "{result:?}");
     }
 }
+
+mod reuse_tests {
+    use hyper::Method;
+
+    use super::*;
+    use crate::{docker::Docker, ops::Sudo};
+
+    /// Counts sudo processes that belong to this SSH connection only, because
+    /// other tests use the same server at the same time.
+    async fn elevated(connection: &Connection) -> usize {
+        let output = connection.exec("pgrep -P $PPID -x sudo | wc -l").await.unwrap();
+        String::from_utf8_lossy(&output.stdout).trim().parse().unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "needs docker/test"]
+    async fn elevated_requests_share_one_program() {
+        let route = direct(target("127.0.0.1", 22029, AuthKind::Password, password(PASSWORD)));
+        let connection = connect(Arc::new(Db::in_memory()), Script::new(&[]), route).await.unwrap();
+        let (docker, sudo) = (Docker::default(), Sudo::default());
+        let get = async |path: &str| docker.call(&connection, &sudo, "t", Method::GET, path, None).await;
+        get("/version").await.unwrap();
+        assert_eq!(elevated(&connection).await, 1);
+        for _ in 0..10 {
+            get("/containers/json").await.unwrap();
+            // An error reply must not cost the link either.
+            assert!(matches!(get("/containers/none/json").await, Err(Error::Command(_))));
+        }
+        assert_eq!(elevated(&connection).await, 1, "requests must reuse the program");
+
+        // Killed from outside: the next request replaces it without an error.
+        let sshd = connection.exec("echo $PPID").await.unwrap();
+        let kill = format!("pkill -P {} -x sudo", String::from_utf8_lossy(&sshd.stdout).trim());
+        let _ = sudo.run(&connection, "t", &kill, b"").await;
+        get("/version").await.unwrap();
+
+        docker.clear_idle();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(elevated(&connection).await, 0, "a lock must end elevated programs");
+        get("/version").await.unwrap();
+    }
+}

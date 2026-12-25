@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Activity, SquareTerminal, LayoutDashboard, History, ArrowLeftRight, CalendarClock, Cog, Cpu, FileText, Gauge, LoaderCircle, Pencil, Play, Plus, RotateCw, Search, Skull, Square, Trash2, X } from "@lucide/vue";
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef, watch } from "vue";
 import EmptyState from "@/components/EmptyState.vue";
 import AppDialog from "@/components/ui/AppDialog.vue";
 import Field from "@/components/ui/Field.vue";
@@ -8,6 +8,7 @@ import TargetSelect from "@/components/TargetSelect.vue";
 import { api, type Process, type Schedules, type Service, type ServiceAction } from "@/lib/api";
 import { editCrontab, parseCrontab, type CronJob } from "@/lib/cron";
 import { formatBytes } from "@/lib/format";
+import { useRowWindow } from "@/lib/useRowWindow";
 import BatchCommands from "./BatchCommands.vue";
 import MonitorBoard from "./MonitorBoard.vue";
 import MetricHistory from "./MetricHistory.vue";
@@ -35,8 +36,8 @@ const multiHost = computed(() => tab.value === "board" || tab.value === "batch")
 const query = ref("");
 const loading = ref(false);
 const error = ref("");
-const processes = ref<Process[]>([]);
-const services = ref<Service[]>([]);
+const processes = shallowRef<Process[]>([]);
+const services = shallowRef<Service[]>([]);
 const schedules = ref<Schedules | null>(null);
 const sortBy = ref<"cpu" | "rss" | "pid">("cpu");
 const doomed = ref<Process | null>(null);
@@ -54,6 +55,11 @@ const shownProcesses = computed(() =>
     .sort((a, b) => (sortBy.value === "pid" ? a.pid - b.pid : b[sortBy.value] - a[sortBy.value])),
 );
 const shownServices = computed(() => services.value.filter((s) => hit(s.name, s.description)));
+const processList = useRowWindow(() => shownProcesses.value, 36);
+const serviceList = useRowWindow(() => shownServices.value, 52);
+const { rows: processRows, before: processBefore, after: processAfter } = processList;
+const { rows: serviceRows, before: serviceBefore, after: serviceAfter } = serviceList;
+watch([target, tab, query, sortBy], () => { processList.toTop(); serviceList.toTop(); }, { flush: "post" });
 const jobs = computed(() => parseCrontab(schedules.value?.crontab ?? ""));
 
 /** Failed first, then running. Aliases repeat other units. */
@@ -207,7 +213,7 @@ const statusColor = (s: Service) => (s.active === "active" ? "bg-success" : s.ac
       <button class="q-btn" @click="load()"><RotateCw :size="15" />{{ $t("common.retry") }}</button>
     </div>
 
-    <div v-else-if="target && tab === 'processes'" class="min-h-0 flex-1 overflow-auto">
+    <div v-else-if="target && tab === 'processes'" :ref="processList.setBox" class="min-h-0 flex-1 overflow-auto" @scroll.passive="processList.onScroll">
       <table class="w-full table-fixed text-left tabular-nums">
         <thead class="sticky top-0 z-10 bg-surface text-xs text-muted">
           <tr class="h-9">
@@ -221,7 +227,8 @@ const statusColor = (s: Service) => (s.active === "active" ? "bg-success" : s.ac
           </tr>
         </thead>
         <tbody>
-          <tr v-for="p in shownProcesses" :key="p.pid" class="group h-9 border-b border-line/50 hover:bg-hover">
+          <tr v-if="processBefore" aria-hidden="true"><td colspan="7" class="p-0!" :style="{ height: `${processBefore}px` }" /></tr>
+          <tr v-for="p in processRows" :key="p.pid" data-row class="group h-9 border-b border-line/50 hover:bg-hover">
             <td class="pl-4 text-muted">{{ p.pid }}</td>
             <td class="truncate max-md:hidden">{{ p.user }}</td>
             <td :class="{ 'text-warning': p.cpu >= 50 }">{{ p.cpu.toFixed(1) }}%</td>
@@ -230,12 +237,14 @@ const statusColor = (s: Service) => (s.active === "active" ? "bg-success" : s.ac
             <td class="truncate font-mono text-[11.5px]" :title="p.command" data-selectable>{{ p.command }}</td>
             <td><button v-if="p.pid > 1" class="icon-btn hover:text-danger! md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100" :title="$t('ops.end')" :aria-label="$t('ops.end')" @click="doomed = p"><X :size="15" /></button></td>
           </tr>
+          <tr v-if="processAfter" aria-hidden="true"><td colspan="7" class="p-0!" :style="{ height: `${processAfter}px` }" /></tr>
         </tbody>
       </table>
     </div>
 
-    <ul v-else-if="target && tab === 'services'" class="min-h-0 flex-1 overflow-auto">
-      <li v-for="s in shownServices" :key="s.name" class="group flex h-13 items-center gap-3.5 border-b border-line/50 px-4 hover:bg-hover">
+    <ul v-else-if="target && tab === 'services'" :ref="serviceList.setBox" class="min-h-0 flex-1 overflow-auto" @scroll.passive="serviceList.onScroll">
+      <li v-if="serviceBefore" aria-hidden="true" :style="{ height: `${serviceBefore}px` }" />
+      <li v-for="s in serviceRows" :key="s.name" data-row class="group flex h-13 items-center gap-3.5 border-b border-line/50 px-4 hover:bg-hover">
         <span class="size-2 shrink-0 rounded-full" :class="statusColor(s)" />
         <div class="min-w-0 flex-1">
           <p class="truncate font-medium">{{ s.name.replace(/\.service$/, "") }}</p>
@@ -254,6 +263,7 @@ const statusColor = (s: Service) => (s.active === "active" ? "bg-success" : s.ac
           <button v-else class="icon-btn hover:text-success!" :title="$t('ops.start')" :aria-label="$t('ops.start')" :disabled="!!busyUnit" @click="control(s, 'start')"><Play :size="15" /></button>
         </div>
       </li>
+      <li v-if="serviceAfter" aria-hidden="true" :style="{ height: `${serviceAfter}px` }" />
     </ul>
 
     <div v-else-if="target && tab === 'schedules' && schedules" class="min-h-0 flex-1 space-y-6 overflow-auto p-4 md:p-6">

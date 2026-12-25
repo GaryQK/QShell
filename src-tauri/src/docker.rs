@@ -9,6 +9,7 @@ use std::{
     pin::Pin,
     sync::{Arc, Mutex},
     task::{Context, Poll},
+    time::{Duration, Instant},
 };
 
 use http_body_util::{BodyExt, Full};
@@ -59,7 +60,12 @@ fn shell(command: &str) -> String {
 
 /// Whether the user may talk to Docker without sudo.
 pub async fn is_direct(connection: &Connection) -> Result<bool> {
-    Ok(connection.exec(&shell("docker info >/dev/null 2>&1")).await?.code == Some(0))
+    let mut known = connection.checks.docker_direct.lock().await;
+    if let Some(direct) = known.get() {
+        return Ok(direct);
+    }
+    let output = connection.exec(&shell("docker info >/dev/null 2>&1")).await?;
+    Ok(known.set(output.code == Some(0)))
 }
 
 /// Runs a Docker script, as root when the user has no access of their own.
@@ -126,19 +132,41 @@ enum Access {
     SudoPassword,
 }
 
-/// Remembers which way of reaching the daemon worked for each target.
+type Sender = hyper::client::conn::http1::SendRequest<Full<Bytes>>;
+
+/// One HTTP connection to the daemon. Dropping it closes its SSH channel.
+struct Link {
+    sender: Sender,
+    _driver: tokio::task::JoinSet<()>,
+    /// Keeps the SSH connection open while the link is in use.
+    connection: Arc<Connection>,
+}
+
+struct Idle {
+    link: Link,
+    since: Instant,
+}
+
+/// Longer than the pause between two rounds of container readings.
+const KEEP_IDLE: Duration = Duration::from_secs(20);
+const MAX_IDLE: usize = 4;
+
+/// Reuses links between requests. Without this, each request to a server that
+/// needs sudo would start sudo and the Docker program again.
 #[derive(Default)]
-pub struct Docker(Mutex<HashMap<String, Access>>);
+pub struct Docker {
+    /// Which way of reaching the daemon worked for each target.
+    access: Mutex<HashMap<String, Access>>,
+    idle: Arc<Mutex<HashMap<String, Vec<Idle>>>>,
+}
 
 trait Stream: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Stream for T {}
 
-/// Aborts the connection task once the response is no longer needed.
+/// A streaming response. Its link is closed with it, never reused.
 struct Guarded {
     body: Incoming,
-    _task: tokio::task::JoinSet<()>,
-    /// Keeps the SSH connection open while a response is being read.
-    _connection: Arc<Connection>,
+    _link: Link,
 }
 
 impl hyper::body::Body for Guarded {
@@ -181,9 +209,62 @@ fn check_path(path: &str) -> Result<()> {
     if clean { Ok(()) } else { Err(Error::Invalid("invalid Docker API path".into())) }
 }
 
+fn unanswered(error: hyper::Error) -> Error {
+    Error::Command(format!("Docker did not answer: {error}"))
+}
+
 impl Docker {
     pub fn forget(&self, target: &str) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(target);
+        self.access.lock().unwrap_or_else(|e| e.into_inner()).remove(target);
+        self.idle.lock().unwrap_or_else(|e| e.into_inner()).remove(target);
+    }
+
+    /// Closes all idle links. They may run as root, so none may outlive a lock.
+    pub fn clear_idle(&self) {
+        self.idle.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    fn take(&self, connection: &Arc<Connection>, target: &str) -> Option<Link> {
+        let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
+        let links = idle.get_mut(target)?;
+        while let Some(Idle { link, since }) = links.pop() {
+            let usable = Arc::ptr_eq(&link.connection, connection)
+                && !link.sender.is_closed()
+                && since.elapsed() < KEEP_IDLE;
+            if usable {
+                return Some(link);
+            }
+        }
+        None
+    }
+
+    /// Keeps a link whose reply has been read completely.
+    async fn park(&self, target: &str, mut link: Link) {
+        let ready = tokio::time::timeout(Duration::from_secs(1), link.sender.ready()).await;
+        if !matches!(ready, Ok(Ok(()))) {
+            return;
+        }
+        {
+            let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
+            let links = idle.entry(target.to_owned()).or_default();
+            if links.len() >= MAX_IDLE {
+                return;
+            }
+            links.push(Idle { link, since: Instant::now() });
+        }
+        let idle = Arc::downgrade(&self.idle);
+        let target = target.to_owned();
+        tokio::spawn(async move {
+            tokio::time::sleep(KEEP_IDLE).await;
+            let Some(idle) = idle.upgrade() else { return };
+            let mut idle = idle.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(links) = idle.get_mut(&target) {
+                links.retain(|i| i.since.elapsed() < KEEP_IDLE && !i.link.sender.is_closed());
+                if links.is_empty() {
+                    idle.remove(&target);
+                }
+            }
+        });
     }
 
     async fn dial(
@@ -192,16 +273,29 @@ impl Docker {
         sudo: &Sudo,
         target: &str,
     ) -> Result<Box<dyn Stream>> {
-        let known = self.0.lock().unwrap_or_else(|e| e.into_inner()).get(target).copied();
+        let known = self.access.lock().unwrap_or_else(|e| e.into_inner()).get(target).copied();
         let access = match known {
             Some(access) => access,
             None => {
                 let access = probe(connection, sudo, target).await?;
-                self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(target.into(), access);
+                self.access.lock().unwrap_or_else(|e| e.into_inner()).insert(target.into(), access);
                 access
             }
         };
         open(connection, sudo, target, access).await
+    }
+
+    async fn link(&self, connection: &Arc<Connection>, sudo: &Sudo, target: &str) -> Result<Link> {
+        let stream = self.dial(connection, sudo, target).await?;
+        let (sender, http) =
+            hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.map_err(unanswered)?;
+        // A timeout can occur before response headers arrive. Drop the HTTP
+        // driver then too, rather than leaving a detached SSH channel.
+        let mut driver = tokio::task::JoinSet::new();
+        driver.spawn(async move {
+            let _ = http.await;
+        });
+        Ok(Link { sender, _driver: driver, connection: connection.clone() })
     }
 
     async fn send(
@@ -212,47 +306,54 @@ impl Docker {
         method: Method,
         path: &str,
         body: Option<&Value>,
-    ) -> Result<Response<Guarded>> {
+    ) -> Result<(Response<Incoming>, Link)> {
         check_path(path)?;
-        let stream = self.dial(connection, sudo, target).await?;
-        let failed = |e: hyper::Error| Error::Command(format!("Docker did not answer: {e}"));
-        let (mut sender, http) =
-            hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.map_err(failed)?;
-        // A timeout can occur before response headers arrive. Drop the HTTP
-        // driver then too, rather than leaving a detached SSH channel.
-        let mut task = tokio::task::JoinSet::new();
-        task.spawn(async move {
-            let _ = http.await;
-        });
-        let payload = body.map(serde_json::to_vec).transpose()?.unwrap_or_default();
-        let request = Request::builder()
-            .method(method)
-            .uri(path)
-            .header("Host", "docker")
-            .header("Content-Type", "application/json")
-            .body(Full::new(Bytes::from(payload)))
-            .map_err(|e| Error::Invalid(e.to_string()))?;
-        let response = match sender.send_request(request).await {
-            Ok(response) => response,
-            Err(e) => {
-                // The daemon or the permissions may have changed.
-                self.forget(target);
-                return Err(failed(e));
+        let payload = Bytes::from(body.map(serde_json::to_vec).transpose()?.unwrap_or_default());
+        let request = || {
+            Request::builder()
+                .method(method.clone())
+                .uri(path)
+                .header("Host", "docker")
+                .header("Content-Type", "application/json")
+                .body(Full::new(payload.clone()))
+                .map_err(|e| Error::Invalid(e.to_string()))
+        };
+        let mut reply = None;
+        if let Some(mut link) = self.take(connection, target) {
+            match link.sender.send_request(request()?).await {
+                Ok(response) => reply = Some((response, link)),
+                // The daemon closed the idle link. Repeat only what certainly
+                // had no effect: reads, and requests that were never sent.
+                Err(e) if method == Method::GET || e.is_canceled() => {}
+                Err(e) => return Err(unanswered(e)),
+            }
+        }
+        let (response, link) = match reply {
+            Some(reply) => reply,
+            None => {
+                let mut link = self.link(connection, sudo, target).await?;
+                match link.sender.send_request(request()?).await {
+                    Ok(response) => (response, link),
+                    Err(e) => {
+                        // The daemon or the permissions may have changed.
+                        self.forget(target);
+                        return Err(unanswered(e));
+                    }
+                }
             }
         };
-        let connection = connection.clone();
-        let response = response.map(|body| Guarded { body, _task: task, _connection: connection });
         if response.status().is_client_error() || response.status().is_server_error() {
             let status = response.status();
             let bytes = http_body_util::Limited::new(response.into_body(), 128 * 1024)
                 .collect().await.map_err(|e| Error::Command(e.to_string()))?.to_bytes();
+            self.park(target, link).await;
             let message = serde_json::from_slice::<Value>(&bytes)
                 .ok()
                 .and_then(|v| v["message"].as_str().map(str::to_owned))
                 .unwrap_or_else(|| status.to_string());
             return Err(Error::Command(message));
         }
-        Ok(response)
+        Ok((response, link))
     }
 
     /// Makes one API call and returns the JSON reply, or `null` if it is empty.
@@ -271,19 +372,20 @@ impl Docker {
                 return Err(Error::Invalid("invalid distribution request".into()));
             }
             return tokio::time::timeout(std::time::Duration::from_secs(20), async {
-                let response = self.send(connection, sudo, target, Method::GET, path, None).await?;
+                let (response, _link) = self.send(connection, sudo, target, Method::GET, path, None).await?;
                 let bytes = http_body_util::Limited::new(response.into_body(), 256 * 1024)
                     .collect().await.map_err(|e| Error::Command(e.to_string()))?.to_bytes();
                 distribution_digest(&bytes)
             }).await.map_err(|_| Error::Timeout)?;
         }
-        let response = self.send(connection, sudo, target, method, path, body).await?;
+        let (response, link) = self.send(connection, sudo, target, method, path, body).await?;
         let bytes = response
             .into_body()
             .collect()
             .await
             .map_err(|e| Error::Command(e.to_string()))?
             .to_bytes();
+        self.park(target, link).await;
         if bytes.is_empty() { Ok(Value::Null) } else { Ok(serde_json::from_slice(&bytes)?) }
     }
 
@@ -300,8 +402,8 @@ impl Docker {
         cancel: CancellationToken,
         output: impl Fn(Vec<u8>) -> bool + Send,
     ) -> Result<()> {
-        let response = self.send(connection, sudo, target, method, path, None).await?;
-        let mut body = response.into_body();
+        let (response, link) = self.send(connection, sudo, target, method, path, None).await?;
+        let mut body = Guarded { body: response.into_body(), _link: link };
         let mut frames = Frames::default();
         loop {
             let frame = tokio::select! {

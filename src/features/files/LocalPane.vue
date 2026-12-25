@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { ArrowUp, ArrowLeft, ArrowRight, FolderOpen, RotateCw, File, Folder, GripVertical } from "@lucide/vue";
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { api, type LocalListing } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
+import { useRowWindow } from "@/lib/useRowWindow";
 import { useToastStore } from "@/stores/toasts";
 import { useTransferStore } from "@/stores/transfers";
 
@@ -10,13 +11,19 @@ const props = defineProps<{ target: string; remote: string; remoteSelection: str
 const emit = defineEmits<{ close: []; highlight: [boolean] }>();
 const transfers = useTransferStore();
 const toasts = useToastStore();
-const listing = ref<LocalListing>();
+const listing = shallowRef<LocalListing>();
 const busy = ref(false);
 const filter = ref("");
 const selected = ref<string[]>([]);
 const blocked = computed(() => !listing.value || busy.value || props.loading);
-const visible = computed(() => (listing.value?.entries ?? []).filter(e => (props.hiddenFiles || !e.name.startsWith(".")) && e.name.toLowerCase().includes(filter.value.trim().toLowerCase())));
-const chosen = computed(() => visible.value.filter(e => selected.value.includes(e.name)).map(e => e.name));
+const visible = computed(() => {
+  const text = filter.value.trim().toLowerCase();
+  return (listing.value?.entries ?? []).filter(e => (props.hiddenFiles || !e.name.startsWith(".")) && e.name.toLowerCase().includes(text));
+});
+const { setBox, rows, before, after, onScroll, toTop } = useRowWindow(() => visible.value, 40);
+watch(() => listing.value?.relative, toTop, { flush: "post" });
+const selectedSet = computed(() => new Set(selected.value));
+const chosen = computed(() => visible.value.filter(e => selectedSet.value.has(e.name)).map(e => e.name));
 const all = computed({
   get: () => visible.value.length > 0 && chosen.value.length === visible.value.length,
   set: on => { selected.value = on ? visible.value.map(e => e.name) : []; },
@@ -136,8 +143,9 @@ defineExpose({
       <input v-model="filter" class="min-w-0 flex-1" type="search" :placeholder="$t('ops.filter')" :aria-label="$t('ops.filter')" />
       {{ $t('files.size') }}
     </div>
-    <div class="min-h-0 flex-1 overflow-auto">
-      <div v-for="e in visible" :key="e.name" class="flex h-10 items-center gap-2 border-b border-line/50 px-4 hover:bg-hover" :class="{ 'bg-accent/8': selected.includes(e.name) }">
+    <div :ref="setBox" class="min-h-0 flex-1 overflow-auto" @scroll.passive="onScroll">
+      <div v-if="before" aria-hidden="true" :style="{ height: `${before}px` }" />
+      <div v-for="e in rows" :key="e.name" data-row class="flex h-10 items-center gap-2 border-b border-line/50 px-4 hover:bg-hover" :class="{ 'bg-accent/8': selectedSet.has(e.name) }">
         <input v-model="selected" type="checkbox" class="accent-(--q-accent)" :value="e.name" :aria-label="e.name" />
         <span class="cursor-grab touch-none py-2 text-muted" :title="$t('pro.paneHint')" @pointerdown.prevent="drag($event,true,e.name)"><GripVertical :size="15" /></span>
         <button class="flex min-w-0 flex-1 items-center gap-2" :title="e.name" :disabled="busy" @click="e.isDir ? browse(child(e.name)) : selected = selected.includes(e.name) ? selected.filter(n => n !== e.name) : [...selected,e.name]">
@@ -145,6 +153,7 @@ defineExpose({
         </button>
         <span v-if="!e.isDir" class="text-xs text-muted tabular-nums">{{ formatBytes(e.size) }}</span>
       </div>
+      <div v-if="after" aria-hidden="true" :style="{ height: `${after}px` }" />
       <p v-if="!visible.length && !busy" class="py-8 text-center text-muted">{{ $t('files.empty') }}</p>
     </div>
   </section>

@@ -1,5 +1,5 @@
-import { expect, it } from "vitest";
-import { sample } from "./containerStats";
+import { expect, it, describe } from "vitest";
+import { complete, sample } from "./containerStats";
 import type { Stats } from "./docker";
 
 function stats(n: number): Stats {
@@ -34,4 +34,19 @@ it("bounds the time series and invalidates baselines after a long gap or clock c
   expect(history.points).toHaveLength(60);
   expect(sample(stats(100), history).points).toHaveLength(1);
   expect(sample(stats(79), history).current.read).toBeNull();
+});
+
+describe("one-shot readings", () => {
+  const cpu = (total: number, system: number) => ({ cpu_usage: { total_usage: total }, system_cpu_usage: system, online_cpus: 2 });
+
+  it("takes the earlier counters from the reading before", () => {
+    const first = sample({ read: "2026-01-01T00:00:00Z", cpu_stats: cpu(200, 2000), precpu_stats: cpu(100, 1000) });
+    const next = complete({ read: "2026-01-01T00:00:05Z", cpu_stats: cpu(700, 3000), precpu_stats: { cpu_usage: { total_usage: 0 } } }, first);
+    expect(sample(next, first).current.cpu).toBe(100);
+  });
+
+  it("leaves complete readings alone", () => {
+    const stats = { cpu_stats: cpu(200, 2000), precpu_stats: cpu(100, 1000) };
+    expect(complete(stats, sample(stats))).toBe(stats);
+  });
 });

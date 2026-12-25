@@ -148,7 +148,42 @@ pub struct Peer {
     pub fingerprint: String,
 }
 
+/// A finding about the server that is trusted for a short while.
+pub struct Recent<T>(Option<(std::time::Instant, T)>);
+
+impl<T> Default for Recent<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T: Copy> Recent<T> {
+    const TRUST: Duration = Duration::from_secs(60);
+
+    pub fn get(&self) -> Option<T> {
+        self.0.filter(|(at, _)| at.elapsed() < Self::TRUST).map(|(_, value)| value)
+    }
+
+    pub fn set(&mut self, value: T) -> T {
+        self.0 = Some((std::time::Instant::now(), value));
+        value
+    }
+
+    pub fn clear(&mut self) {
+        self.0 = None;
+    }
+}
+
+/// Saves repeating the same questions before every privileged command. The
+/// locks also let commands that start together share one answer.
+#[derive(Default)]
+pub struct Checks {
+    pub root: Mutex<Recent<crate::ops::Root>>,
+    pub docker_direct: Mutex<Recent<bool>>,
+}
+
 pub struct Connection {
+    pub checks: Checks,
     pub peer: Peer,
     handle: Handle<ClientHandler>,
     pub remote_ports: Arc<RemotePorts>,
@@ -250,6 +285,7 @@ pub async fn connect(
         let (handle, password, fingerprint) =
             login(db.clone(), prompter.clone(), &hop, stream, remote_ports.clone()).await?;
         previous = Some(Arc::new(Connection {
+            checks: Checks::default(),
             peer: Peer { address: hop.address, port: hop.port, username: hop.username, fingerprint },
             handle,
             remote_ports,

@@ -53,14 +53,14 @@ impl Query {
             _ => (12, 1024 * 1024),
         };
         tokio::time::timeout(Duration::from_secs(seconds), async {
-            let reply = docker
-                .send(ssh, sudo, target, Method::GET, &path, None)
+            let (reply, link) = docker.send(ssh, sudo, target, Method::GET, &path, None)
                 .await?;
             let bytes = http_body_util::Limited::new(reply.into_body(), limit)
                 .collect()
                 .await
                 .map_err(|e| Error::Command(e.to_string()))?
                 .to_bytes();
+            docker.park(target, link).await;
             self.select(&serde_json::from_slice(&bytes)?)
         })
         .await

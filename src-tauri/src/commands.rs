@@ -84,6 +84,7 @@ pub fn vault_lock(app: App) -> Result<VaultStatus> {
     #[cfg(desktop)]
     app.local.clear();
     app.sudo.clear();
+    app.docker.clear_idle();
     app.vault.status(&app.db)
 }
 

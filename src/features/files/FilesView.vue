@@ -6,7 +6,7 @@ import {
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as pick } from "@tauri-apps/plugin-dialog";
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { useDataStore } from "@/stores/data";
 import PopupMenu from "@/components/ui/PopupMenu.vue";
 import { mapped } from "@/lib/directories";
@@ -18,6 +18,7 @@ import AppDialog from "@/components/ui/AppDialog.vue";
 import Field from "@/components/ui/Field.vue";
 import { api, toAppError, type FileEntry } from "@/lib/api";
 import { formatBytes, formatMode, parentPath } from "@/lib/format";
+import { useRowWindow } from "@/lib/useRowWindow";
 import { useSessionStore, type Session } from "@/stores/sessions";
 import { useSettingsStore } from "@/stores/settings";
 import { errorText, useToastStore } from "@/stores/toasts";
@@ -44,7 +45,8 @@ const toasts = useToastStore();
 const target = ref(props.session?.target ?? "");
 const path = ref("");
 const typedPath = ref("");
-const entries = ref<FileEntry[]>([]);
+// Entries are replaced as a whole, never edited, so they need no deep proxies.
+const entries = shallowRef<FileEntry[]>([]);
 const selected = ref<string[]>([]);
 const loading = ref(false);
 const settings = useSettingsStore();
@@ -58,7 +60,12 @@ const modeOf = ref<FileEntry | null>(null);
 const mode = ref(0);
 
 const picker = ref<InstanceType<typeof TargetSelect>>();
-const visible = computed(() => entries.value.filter((e) => (showHidden.value || !e.name.startsWith(".")) && e.name.toLowerCase().includes(filter.value.trim().toLowerCase())));
+const visible = computed(() => {
+  const text = filter.value.trim().toLowerCase();
+  return entries.value.filter((e) => (showHidden.value || !e.name.startsWith(".")) && e.name.toLowerCase().includes(text));
+});
+const { setBox, rows, before, after, onScroll, toTop } = useRowWindow(() => visible.value, 40);
+watch(path, toTop, { flush: "post" });
 const tree = computed(() => {
   const parts = path.value.split("/").filter(Boolean);
   const parents = ["/", ...parts].map((name, depth) => ({
@@ -153,7 +160,8 @@ function selectRange(entry: FileEntry, event: MouseEvent) {
   anchor = entry.path;
   if (event.currentTarget instanceof HTMLButtonElement) activate(entry);
 }
-const chosen = computed(() => visible.value.filter((e) => selected.value.includes(e.path)));
+const selectedSet = computed(() => new Set(selected.value));
+const chosen = computed(() => visible.value.filter((e) => selectedSet.value.has(e.path)));
 const allSelected = computed({
   get: () => visible.value.length > 0 && chosen.value.length === visible.value.length,
   set: (on) => (selected.value = on ? visible.value.filter((e) => !e.unreadable).map((e) => e.path) : []),
@@ -428,8 +436,8 @@ onBeforeUnmount(() => {
         <b class="shrink-0 text-accent">{{ $t('pro.remotePane') }}</b><span class="truncate" :title="path">{{ path }}</span>
         <span class="ml-auto truncate text-muted" :title="$t('pro.paneHint')">{{ $t('pro.paneHint') }}</span>
       </div>
-      <div class="listing min-w-0 flex-1 overflow-auto">
-      <table class="w-full table-fixed border-collapse text-left" :class="{ readonly: sshOnly }">
+      <div :ref="setBox" class="listing min-w-0 flex-1 overflow-auto" @scroll.passive="onScroll">
+      <table class="w-full table-fixed border-collapse text-left" :class="{ readonly: sshOnly }" :aria-rowcount="visible.length">
         <thead class="sticky top-0 z-10 bg-surface text-xs text-muted">
           <tr class="h-9">
             <th class="w-11 pl-4"><input v-model="allSelected" type="checkbox" class="accent-(--q-accent)" :aria-label="$t('files.selectAll')" /></th>
@@ -442,7 +450,8 @@ onBeforeUnmount(() => {
           </tr>
         </thead>
         <tbody>
-          <tr v-for="entry in visible" @contextmenu.prevent="options($event,entry)" :key="entry.path" class="group h-10 border-b border-line/50 transition-colors hover:bg-hover" :class="{ 'bg-accent/8': selected.includes(entry.path), 'opacity-50': entry.unreadable }" :title="entry.unreadable ? $t('files.unreadable') : undefined">
+          <tr v-if="before" aria-hidden="true"><td colspan="7" class="p-0!" :style="{ height: `${before}px` }" /></tr>
+          <tr v-for="entry in rows" data-row @contextmenu.prevent="options($event,entry)" :key="entry.path" class="group h-10 border-b border-line/50 transition-colors hover:bg-hover" :class="{ 'bg-accent/8': selectedSet.has(entry.path), 'opacity-50': entry.unreadable }" :title="entry.unreadable ? $t('files.unreadable') : undefined">
             <td class="pl-4"><input v-model="selected" type="checkbox" @click="selectRange(entry, $event)" class="accent-(--q-accent)" :value="entry.path" :disabled="entry.unreadable" :aria-label="entry.name" /></td>
             <td class="pr-3">
               <div class="flex items-center gap-1">
@@ -466,6 +475,7 @@ onBeforeUnmount(() => {
               </div>
             </td>
           </tr>
+          <tr v-if="after" aria-hidden="true"><td colspan="7" class="p-0!" :style="{ height: `${after}px` }" /></tr>
         </tbody>
       </table>
       <p v-if="!visible.length && !loading" class="py-20 text-center text-muted">{{ $t("files.empty") }}</p>

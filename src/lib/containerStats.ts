@@ -57,3 +57,11 @@ export function sample(stats: Stats, last?: History, received = Date.now()): His
   };
   return { previous: stats, current, points: [...(prior?.points.slice(-59) ?? []), current] };
 }
+
+/**
+ * One-shot readings return at once but lack the earlier CPU counters that the
+ * percentage needs, so take those from the reading before.
+ */
+export function complete(stats: Stats, last?: History): Stats {
+  return stats.precpu_stats?.system_cpu_usage || !last ? stats : { ...stats, precpu_stats: last.previous.cpu_stats };
+}

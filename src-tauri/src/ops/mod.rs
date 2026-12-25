@@ -18,6 +18,35 @@ use crate::{
     ssh::client::{Connection, ExecOutput},
 };
 
+/// How this login can become root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Root {
+    Already,
+    /// sudo asks for nothing.
+    Free,
+    Password,
+    /// There is no sudo.
+    Never,
+}
+
+/// Answers all three questions in one round trip.
+async fn root(connection: &Connection) -> Result<Root> {
+    let mut known = connection.checks.root.lock().await;
+    if let Some(root) = known.get() {
+        return Ok(root);
+    }
+    let script = "if [ \"$(id -u)\" = 0 ]; then echo already; \
+                  elif ! command -v sudo >/dev/null 2>&1; then echo never; \
+                  elif sudo -n true >/dev/null 2>&1; then echo free; else echo password; fi";
+    let output = connection.exec(&format!("sh -c {}", quote(script))).await?;
+    Ok(known.set(match output.stdout.trim_ascii() {
+        b"already" => Root::Already,
+        b"free" => Root::Free,
+        b"password" => Root::Password,
+        _ => Root::Never,
+    }))
+}
+
 /// Manually entered sudo passwords. SSH passwords stay on their own connection.
 #[derive(Default)]
 pub struct Sudo(Mutex<HashMap<String, Zeroizing<String>>>);
@@ -87,14 +116,20 @@ impl Sudo {
         input: &[u8],
     ) -> Result<ExecOutput> {
         let command = format!("sh -c {}", quote(script));
-        if connection.exec("id -u").await?.stdout.trim_ascii() == b"0" {
-            return connection.exec_with(&command, input).await;
-        }
-        if connection.exec("command -v sudo").await?.code != Some(0) {
-            return Err(Error::Denied);
-        }
-        if connection.exec("sudo -n true").await?.code == Some(0) {
-            return connection.exec_with(&format!("sudo -n {command}"), input).await;
+        match root(connection).await? {
+            Root::Already => return connection.exec_with(&command, input).await,
+            Root::Never => return Err(Error::Denied),
+            Root::Free => {
+                let output = connection
+                    .exec_with(&format!("LC_ALL=C sudo -n {command}"), input)
+                    .await?;
+                if !refused(&output) {
+                    return Ok(output);
+                }
+                // The rules changed. sudo ran nothing, so trying again is safe.
+                connection.checks.root.lock().await.clear();
+            }
+            Root::Password => {}
         }
         let password = self.password(connection, target).await?;
         // Without -k sudo may skip reading the password and leave it in stdin,
@@ -103,6 +138,14 @@ impl Sudo {
         full.extend_from_slice(input);
         connection.exec_with(&format!("sudo -k -S -p '' {command}"), &full).await
     }
+}
+
+/// Whether `sudo -n` gave up because it needs a password.
+fn refused(output: &ExecOutput) -> bool {
+    output.code == Some(1)
+        && output.stdout.is_empty()
+        && output.stderr.starts_with(b"sudo: ")
+        && text(&output.stderr).contains("password is required")
 }
 
 fn text(bytes: &[u8]) -> String {
