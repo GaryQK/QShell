@@ -1,0 +1,95 @@
+# Local integration-test environment. Everything binds to loopback only.
+name: qshell-test
+
+x-ssh: &ssh
+  build: .
+  image: qshell-test-ssh
+  volumes:
+    - ./keys:/keys:ro
+
+services:
+  ssh:
+    <<: *ssh
+    hostname: qshell-main
+    ports: ["127.0.0.1:22022:22"]
+    networks: [public]
+
+  ssh-keyboard:
+    <<: *ssh
+    environment: { AUTH_MODE: keyboard }
+    ports: ["127.0.0.1:22023:22"]
+    networks: [public]
+
+  ssh-both:
+    <<: *ssh
+    environment: { AUTH_MODE: both }
+    ports: ["127.0.0.1:22024:22"]
+    networks: [public]
+
+  # Reachable through the jump host and the proxies only.
+  ssh-private:
+    <<: *ssh
+    hostname: qshell-private
+    networks: [private]
+
+  ssh-jump:
+    <<: *ssh
+    hostname: qshell-jump
+    ports: ["127.0.0.1:22025:22"]
+    networks: [public, private]
+
+  ssh-systemd:
+    build: { context: ., dockerfile: systemd.Dockerfile }
+    depends_on: [ssh]
+    hostname: qshell-systemd
+    privileged: true
+    cgroup: host
+    tmpfs: [/run, /run/lock, /tmp]
+    volumes: ["/sys/fs/cgroup:/sys/fs/cgroup:rw"]
+    ports: ["127.0.0.1:22026:22"]
+    networks: [public]
+
+  ssh-docker:
+    build: { context: ., dockerfile: dind.Dockerfile }
+    image: qshell-test-ssh-docker
+    hostname: qshell-docker
+    privileged: true
+    ports: ["127.0.0.1:22027:22"]
+    volumes: [docker-data:/var/lib/docker]
+    networks: [public]
+
+  ssh-nas:
+    build: { context: ., dockerfile: nas.Dockerfile }
+    depends_on: [ssh-docker]
+    hostname: qshell-nas
+    privileged: true
+    ports: ["127.0.0.1:22029:22"]
+    volumes: [nas-data:/var/lib/docker]
+    networks: [public]
+
+  webdav:
+    image: rclone/rclone
+    command: ["serve", "webdav", "/data", "--addr", ":8080"]
+    environment: { RCLONE_USER: sync, RCLONE_PASS: sync-pass }
+    ports: ["127.0.0.1:22028:8080"]
+    networks: [public]
+
+  proxy:
+    image: python:3.13-alpine
+    command: ["python", "/proxy.py"]
+    volumes:
+      - ./proxy.py:/proxy.py:ro
+    ports:
+      - "127.0.0.1:22080:1080" # SOCKS5 with user/password
+      - "127.0.0.1:22081:1081" # SOCKS4a
+      - "127.0.0.1:22082:1082" # HTTP CONNECT with basic auth
+    networks: [public, private]
+
+networks:
+  public:
+  private:
+    internal: true
+
+volumes:
+  docker-data:
+  nas-data:

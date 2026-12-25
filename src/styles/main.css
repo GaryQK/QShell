@@ -1,0 +1,252 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-canvas: var(--q-base);
+  --color-surface: var(--q-surface);
+  --color-raised: var(--q-raised);
+  --color-text: var(--q-text);
+  --color-muted: var(--q-muted);
+  --color-accent: var(--q-accent);
+  --color-accent-alt: var(--q-accent-alt);
+  --color-on-accent: var(--q-on-accent);
+  --color-success: var(--q-success);
+  --color-warning: var(--q-warning);
+  --color-danger: var(--q-danger);
+  --color-terminal: var(--q-terminal);
+  --color-line: color-mix(in srgb, var(--q-text) 10%, transparent);
+  --color-hover: color-mix(in srgb, var(--q-text) 6%, transparent);
+  --font-sans: "Inter", "Segoe UI Variable", "Segoe UI", -apple-system, "PingFang SC",
+    "Microsoft YaHei UI", "Noto Sans CJK SC", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", "SF Mono", Menlo, Consolas,
+    "Noto Sans Mono CJK SC", monospace;
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@layer base {
+  html,
+  body,
+  #app {
+    height: 100%;
+    overflow: hidden;
+  }
+
+  body {
+    background: var(--q-base);
+    color: var(--q-text);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+    -webkit-user-select: none;
+    overscroll-behavior: none;
+  }
+
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+
+  input,
+  textarea,
+  [data-selectable] {
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  :focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--q-accent) 70%, transparent);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: color-mix(in srgb, var(--q-accent) 35%, transparent);
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    border: 3px solid transparent;
+    border-radius: 99px;
+    background: color-mix(in srgb, var(--q-text) 18%, transparent) content-box;
+  }
+}
+
+@utility q-card {
+  border: 1px solid var(--color-line);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--q-raised) 72%, transparent);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, white 5%, transparent),
+    0 12px 32px -20px rgb(0 0 0 / 0.55);
+}
+
+@utility q-input {
+  height: 38px;
+  width: 100%;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--q-base) 65%, transparent);
+  padding-inline: 12px;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
+  &::placeholder {
+    color: color-mix(in srgb, var(--q-muted) 75%, transparent);
+  }
+  &:focus {
+    outline: none;
+    border-color: color-mix(in srgb, var(--q-accent) 65%, transparent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--q-accent) 16%, transparent);
+  }
+}
+
+@utility q-btn {
+  display: inline-flex;
+  height: 36px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-hover);
+  padding-inline: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background 0.15s,
+    transform 0.15s var(--ease-spring),
+    filter 0.15s;
+  &:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--q-text) 11%, transparent);
+  }
+  &:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+  &:disabled {
+    opacity: 0.45;
+  }
+}
+
+@utility q-btn-primary {
+  border-color: transparent;
+  background: linear-gradient(120deg, var(--q-accent), color-mix(in srgb, var(--q-accent) 72%, var(--q-accent-alt)));
+  color: var(--q-on-accent);
+  font-weight: 600;
+  box-shadow: 0 8px 22px -12px var(--q-accent);
+  &:hover:not(:disabled) {
+    background: linear-gradient(120deg, var(--q-accent), color-mix(in srgb, var(--q-accent) 72%, var(--q-accent-alt)));
+    filter: brightness(1.08);
+  }
+}
+
+.icon-btn {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  place-items: center;
+  border-radius: 9px;
+  color: var(--q-muted);
+  transition: background 0.15s, color 0.15s;
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: var(--color-hover);
+  color: var(--q-text);
+}
+
+.seg {
+  display: inline-flex;
+  height: 36px;
+  align-items: center;
+  gap: 7px;
+  border-radius: 10px;
+  padding-inline: 13px;
+  color: var(--q-muted);
+  white-space: nowrap;
+  transition: background 0.15s, color 0.15s;
+}
+
+.seg:hover {
+  background: var(--color-hover);
+}
+
+.seg[aria-selected="true"] {
+  background: color-mix(in srgb, var(--q-accent) 14%, transparent);
+  color: var(--q-accent);
+}
+
+.switch {
+  position: relative;
+  width: 34px;
+  height: 20px;
+  flex-shrink: 0;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--q-text) 18%, transparent);
+  transition: background 0.2s;
+}
+
+.switch::after {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 99px;
+  background: white;
+  content: "";
+  transition: transform 0.25s var(--ease-spring);
+}
+
+.switch[aria-checked="true"] {
+  background: var(--q-accent);
+}
+
+.switch[aria-checked="true"]::after {
+  transform: translateX(14px);
+}
+
+select.q-input option {
+  background: var(--q-raised);
+  color: var(--q-text);
+}
+
+.q-backdrop {
+  background:
+    radial-gradient(900px 480px at 12% -12%, color-mix(in srgb, var(--q-accent) 11%, transparent), transparent 70%),
+    radial-gradient(900px 520px at 100% 0%, color-mix(in srgb, var(--q-accent-alt) 10%, transparent), transparent 70%),
+    var(--q-base);
+}
+
+.view-enter-active,
+.view-leave-active {
+  transition:
+    opacity 0.18s,
+    transform 0.28s var(--ease-spring);
+}
+
+.view-enter-from {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+.view-leave-to {
+  opacity: 0;
+}
+
+@media (pointer: coarse) {
+  ::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

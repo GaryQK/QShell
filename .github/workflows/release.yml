@@ -1,0 +1,113 @@
+# Push a tag such as v0.1.0 to build a draft release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      # Each platform merges its entries into the same latest.json asset.
+      max-parallel: 1
+      matrix:
+        include:
+          - { os: windows-latest, args: "" }
+          - { os: macos-latest, args: "--target universal-apple-darwin", targets: "aarch64-apple-darwin,x86_64-apple-darwin" }
+          - { os: ubuntu-22.04, args: "" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "${{ matrix.targets }}" }
+      - uses: swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
+      - run: pnpm install --frozen-lockfile
+      - name: Validate version and enable updater bundles for signed releases
+        shell: bash
+        env:
+          SIGNED: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const config = require('./src-tauri/tauri.conf.json');
+          const cargo = fs.readFileSync('src-tauri/Cargo.toml', 'utf8').match(/^version = "([^"]+)"/m)?.[1];
+          if (process.env.GITHUB_REF_NAME !== 'v' + config.version || cargo !== config.version || require('./package.json').version !== config.version) {
+            throw new Error('Release tag, Cargo.toml, package.json and tauri.conf.json versions must match');
+          }
+          if (process.env.SIGNED === 'true') {
+            config.bundle.createUpdaterArtifacts = true;
+            fs.writeFileSync('src-tauri/tauri.conf.json', JSON.stringify(config));
+          } else {
+            console.warn('::warning::No signing key: this release will only support manual downloads.');
+          }
+          NODE
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: QShell ${{ github.ref_name }}
+          releaseBody: See [CHANGELOG.md](https://github.com/GaryQK/QShell/blob/${{ github.ref_name }}/CHANGELOG.md).
+          releaseDraft: true
+          includeUpdaterJson: true
+          updaterJsonPreferNsis: true
+          args: ${{ matrix.args }}
+
+  # Needs the secrets ANDROID_KEYSTORE (base64), ANDROID_KEYSTORE_PASSWORD,
+  # ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD. Phones refuse unsigned APKs.
+  android:
+    needs: desktop
+    runs-on: ubuntu-latest
+    env:
+      KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+    steps:
+      - if: env.KEYSTORE == ''
+        run: echo "::warning::No Android signing key is set, so no APK was built."
+      - if: env.KEYSTORE != ''
+        uses: actions/checkout@v4
+      - if: env.KEYSTORE != ''
+        uses: pnpm/action-setup@v4
+      - if: env.KEYSTORE != ''
+        uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - if: env.KEYSTORE != ''
+        uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - if: env.KEYSTORE != ''
+        uses: dtolnay/rust-toolchain@stable
+        with: { targets: "aarch64-linux-android,armv7-linux-androideabi" }
+      - if: env.KEYSTORE != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" > /dev/null
+          export NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/release.jks"
+          {
+            echo "storeFile=$RUNNER_TEMP/release.jks"
+            echo "storePassword=$STORE_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > src-tauri/gen/android/keystore.properties
+          pnpm install --frozen-lockfile
+          pnpm tauri android build --apk --target aarch64 --target armv7
+          apk="QShell_${GITHUB_REF_NAME#v}_android.apk"
+          cp src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk "$apk"
+          gh release upload "$GITHUB_REF_NAME" "$apk"

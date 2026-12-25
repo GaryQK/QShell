@@ -1,0 +1,29 @@
+name: Bug report
+description: Something does not work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎用中文填写。Please remove passwords, keys and addresses. Report security problems [privately](https://github.com/GaryQK/QShell/security/advisories/new).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect? / 发生了什么，你期望的结果是什么？
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / 复现步骤
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes:
+      label: QShell version and your system / QShell 版本与操作系统
+      placeholder: 0.1.0, Windows 11
+    validations: { required: true }
+  - type: input
+    id: server
+    attributes:
+      label: Server system, if it matters / 服务器系统（如相关）
+      placeholder: Ubuntu 24.04, OpenSSH 9.6

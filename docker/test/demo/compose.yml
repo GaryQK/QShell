@@ -1,0 +1,11 @@
+services:
+  web:
+    image: nginx:alpine
+    ports: ["8080:80"]
+    volumes: [content:/usr/share/nginx/html]
+  cache:
+    image: redis:alpine
+    command: redis-server --loglevel verbose
+
+volumes:
+  content:

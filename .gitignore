@@ -1,0 +1,40 @@
+# Local reference material, never publish
+/参考图*/
+
+# Dependencies and build output
+node_modules/
+dist/
+target/
+*.tsbuildinfo
+.vite/
+coverage/
+
+# Tauri generated
+/src-tauri/gen/schemas/
+
+# Secrets and local data
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.mobileprovision
+keystore.properties
+*.sqlite
+*.sqlite-*
+*.db
+/docker/test/keys/
+
+# Logs
+*.log
+
+# Editors and OS
+.idea/
+.vscode/*
+!.vscode/extensions.json
+.DS_Store
+Thumbs.db

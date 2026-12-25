@@ -1,0 +1,15 @@
+Port 22
+HostKey /etc/ssh/ssh_host_ed25519_key
+HostKey /etc/ssh/ssh_host_rsa_key
+PermitRootLogin no
+PubkeyAuthentication yes
+PasswordAuthentication yes
+KbdInteractiveAuthentication yes
+UsePAM yes
+AllowTcpForwarding yes
+AllowStreamLocalForwarding yes
+AcceptEnv LANG LC_*
+PrintMotd no
+Subsystem sftp internal-sftp
+# The test suite logs in many times at once.
+MaxStartups 100
