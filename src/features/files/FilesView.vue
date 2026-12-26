@@ -7,7 +7,7 @@ import {
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as pick } from "@tauri-apps/plugin-dialog";
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { useDataStore } from "@/stores/data";
 import PopupMenu from "@/components/ui/PopupMenu.vue";
 import { mapped } from "@/lib/directories";
@@ -25,12 +25,12 @@ import { useSettingsStore } from "@/stores/settings";
 import { errorText, useToastStore } from "@/stores/toasts";
 import { useTransferStore } from "@/stores/transfers";
 import { useUiStore } from "@/stores/ui";
-import FileEditor from "./FileEditor.vue";
 import PendingDownloads from "./PendingDownloads.vue";
 import LocalPane from "./LocalPane.vue";
 import TransferSettings from "./TransferSettings.vue";
 import TransferPanel from "./TransferPanel.vue";
 
+const FileEditor = defineAsyncComponent(() => import("./FileEditor.vue"));
 const props = defineProps<{ session?: Session }>();
 defineEmits<{ close: [] }>();
 const filter = ref("");
@@ -54,6 +54,8 @@ const settings = useSettingsStore();
 const showHidden = computed({ get: () => settings.values.showHidden, set: (on) => (settings.values.showHidden = on) });
 const dropping = ref(false);
 const editing = ref<FileEntry | null>(null);
+const editorUsed = ref(false);
+watch(editing, (file) => { if (file) editorUsed.value = true; }, { flush: "sync" });
 const deleting = ref<FileEntry[]>([]);
 const naming = ref<{ kind: "newFolder" | "newFile" | "rename"; entry?: FileEntry } | null>(null);
 const newName = ref("");
@@ -525,7 +527,7 @@ onBeforeUnmount(() => {
         <button class="q-btn" @click="stage">{{ $t('pro.stageDir') }}</button></div>
       <template #footer><button class="q-btn q-btn-primary" @click="follow">{{ $t('common.save') }}</button></template>
     </AppDialog>
-    <FileEditor :target="target" :file="editing" @close="editing = null" @saved="refresh" />
+    <FileEditor v-if="editorUsed" :target="target" :file="editing" @close="editing = null" @saved="refresh" />
     <AppDialog :open="!!naming" width="420px" :title="$t(`files.${naming?.kind ?? 'rename'}`)" @update:open="naming = null">
       <form id="name-form" @submit.prevent="submitName"><Field :label="$t('files.name')"><input v-model="newName" class="q-input" required autofocus spellcheck="false" /></Field></form>
       <template #footer>

@@ -57,7 +57,7 @@ async function inspect(storageOnly = false) {
 watch(auto, (enabled, _, cleanup) => {
   if (!enabled) return;
   const timer = window.setInterval(() => {
-    if (!document.hidden && ui.view === "ops" && data.vault?.unlocked) void inspect(true);
+    if (!ui.hidden && !document.hidden && ui.view === "ops" && data.vault?.unlocked) void inspect(true);
   }, 60_000);
   cleanup(() => window.clearInterval(timer));
 });

@@ -25,7 +25,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     error::{Error, Result},
-    ops::Sudo,
+    ops::{self, Root, Sudo},
     sftp::transfer::quote,
     ssh::client::{Connection, ExecOutput},
 };
@@ -337,7 +337,7 @@ impl Docker {
                     Err(e) => {
                         // The daemon or the permissions may have changed.
                         self.forget(target);
-                        return Err(unanswered(e));
+                        return Err(diagnose(connection, sudo, target, e).await);
                     }
                 }
             }
@@ -462,32 +462,53 @@ async fn ping(mut stream: Box<dyn Stream>) -> bool {
     matches!(tokio::time::timeout(limit, attempt).await, Ok(Some(())))
 }
 
+/// Finds out how to reach the daemon. All questions are asked at once, since on
+/// a distant server each one takes longer than answering it.
 async fn probe(connection: &Connection, sudo: &Sudo, target: &str) -> Result<Access> {
-    for access in [Access::Socket, Access::Command, Access::Sudo] {
-        if let Ok(stream) = open(connection, sudo, target, access).await {
-            if ping(stream).await {
-                return Ok(access);
-            }
+    let socket = async {
+        match open(connection, sudo, target, Access::Socket).await {
+            Ok(stream) => ping(stream).await,
+            Err(_) => false,
         }
-    }
+    };
     // Some systems hide the program itself from normal users, so its socket or
     // its package counts as a sign too.
-    let signs = "command -v docker || [ -e /var/run/docker.sock ] \
-                 || [ -e /var/packages/ContainerManager ] || [ -e /var/packages/Docker ]";
-    if connection.exec(&shell(signs)).await?.code != Some(0) {
-        return Err(Error::Unsupported("Docker"));
+    let script = shell(
+        "if docker version >/dev/null 2>&1; then echo direct; \
+         elif command -v docker >/dev/null || [ -e /var/run/docker.sock ] \
+         || [ -e /var/packages/ContainerManager ] || [ -e /var/packages/Docker ]; then echo present; fi",
+    );
+    let (socket, command, root) =
+        tokio::join!(socket, connection.exec(&script), ops::root(connection));
+    if socket {
+        return Ok(Access::Socket);
     }
-    // Only ask for a password if root could actually help.
-    if connection.exec("command -v sudo").await?.code != Some(0) {
-        return Err(Error::Denied);
+    match command?.stdout.trim_ascii() {
+        b"direct" => return Ok(Access::Command),
+        b"present" => {}
+        _ => return Err(Error::Unsupported("Docker")),
     }
-    let stream = open(connection, sudo, target, Access::SudoPassword).await?;
-    if ping(stream).await {
-        Ok(Access::SudoPassword)
-    } else if sudo.run(connection, target, &script("command -v docker"), b"").await?.code != Some(0) {
-        Err(Error::Unsupported("Docker"))
-    } else {
-        Err(Error::Command("the Docker daemon is not running".into()))
+    match root? {
+        Root::Already => Err(Error::Command("the Docker daemon is not running".into())),
+        Root::Never => Err(Error::Denied),
+        Root::Free => Ok(Access::Sudo),
+        Root::Password => {
+            sudo.password(connection, target).await?;
+            Ok(Access::SudoPassword)
+        }
+    }
+}
+
+/// Explains why a new link got no answer.
+async fn diagnose(connection: &Connection, sudo: &Sudo, target: &str, error: hyper::Error) -> Error {
+    let check = "command -v docker >/dev/null || { echo missing; exit; }; \
+                 docker version >/dev/null 2>&1 || echo stopped";
+    match run(connection, sudo, target, check, b"").await {
+        Ok(output) if output.stdout.trim_ascii() == b"missing" => Error::Unsupported("Docker"),
+        Ok(output) if output.stdout.trim_ascii() == b"stopped" => {
+            Error::Command("the Docker daemon is not running".into())
+        }
+        _ => unanswered(error),
     }
 }
 

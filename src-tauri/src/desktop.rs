@@ -1,14 +1,18 @@
 use tauri::{
     menu::MenuBuilder,
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    App, AppHandle, Manager,
+    App, AppHandle, Emitter, Manager,
 };
+
+/// Neither hiding nor showing the window is certain to cause a window event.
+const VISIBILITY: &str = "window:visibility";
 
 fn show(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+        let _ = app.emit(VISIBILITY, ());
     }
 }
 
@@ -59,7 +63,9 @@ pub fn hide_to_tray(app: AppHandle) -> Result<(), String> {
     app.get_webview_window("main")
         .ok_or("Missing window")?
         .hide()
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit(VISIBILITY, ());
+    Ok(())
 }
 
 #[tauri::command]

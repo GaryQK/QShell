@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { Activity, Cpu, HardDrive, MemoryStick, Network, ChartNoAxesColumn, RefreshCw } from "@lucide/vue";
-import { computed, watch } from "vue";
+import { computed, shallowRef, watch, watchEffect } from "vue";
 import Sparkline from "@/components/Sparkline.vue";
 import { useMonitorStore } from "@/stores/monitors";
+import type { Sample } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
 import { useSessionStore } from "@/stores/sessions";
 import { useUiStore } from "@/stores/ui";
@@ -21,7 +22,10 @@ function locate(pid: number) {
 // Only follow sessions that are open, so that the panel never starts a login.
 const target = computed(() => !data.vault?.unlocked ? "" : props.follow ?? (ui.view === "terminal" && session.value?.status === "open" ? session.value.target : ""));
 const feed = computed(() => monitors.feeds.get(target.value));
-const history = computed(() => feed.value?.history ?? []);
+// Readings go on while the window is hidden, for alerts and for the graphs
+// afterwards, but drawing them would be wasted.
+const history = shallowRef<Sample[]>([]);
+watchEffect(() => { if (!ui.hidden) history.value = feed.value?.history ?? []; });
 const error = computed(() => feed.value?.error);
 const now = computed(() => history.value.at(-1));
 const memory = computed(() => (now.value?.memTotal ? (now.value.memUsed / now.value.memTotal) * 100 : 0));
@@ -112,6 +116,6 @@ h3 { display: flex; align-items: center; gap: 6px; font-weight: 500; }
 h3 b { margin-left: auto; font-size: 13px; }
 .graph { margin-top: 7px; padding: 4px; border: 1px solid var(--color-line); border-radius: 7px; background: var(--q-base); }
 .track { overflow: hidden; border-radius: 6px; height: 5px; background: var(--color-hover); }
-.track i { display: block; height: 100%; border-radius: inherit; background: currentColor; transition: width .4s; }
+.track i { display: block; height: 100%; border-radius: inherit; background: currentColor; }
 .legend { display: flex; justify-content: space-between; margin-top: 6px; font-size: 11px; color: var(--q-muted); }
 </style>

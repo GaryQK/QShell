@@ -105,10 +105,11 @@ watch(() => sessions.items.map(s => s.target), (active) => {
 });
 watch(() => ui.view, (view) => {
   if (view === "ops" && sessions.active?.status === "open") target.value = sessions.active.target;
-});
+  // This page loads on first use, after the link that opened it was set.
+}, { immediate: true });
 watch(() => ui.showBoard, show => {
   if (show) { tab.value = "board"; ui.showBoard = false; }
-});
+}, { immediate: true });
 function detail(host: string, next: "metrics" | "history" | "diagnostics") {
   target.value = host;
   tab.value = next;
@@ -118,7 +119,7 @@ watch(() => ui.diagnoseTarget, id => {
   ui.diagnoseTarget = "";
   target.value = id;
   tab.value = "diagnostics";
-});
+}, { immediate: true });
 watch(() => ui.processLink, async (link) => {
   if (!link) return;
   ui.processLink = null;
@@ -129,9 +130,9 @@ watch(() => ui.processLink, async (link) => {
   await nextTick();
   located.value = link.pid;
   query.value = String(link.pid);
-});
+}, { immediate: true });
 const timer = setInterval(() => {
-  if (ui.view === "ops" && tab.value === "processes" && !error.value && !document.hidden && !loading.value) void load(true);
+  if (ui.view === "ops" && tab.value === "processes" && !error.value && !ui.hidden && !document.hidden && !loading.value) void load(true);
 }, 4000);
 onBeforeUnmount(() => clearInterval(timer));
 

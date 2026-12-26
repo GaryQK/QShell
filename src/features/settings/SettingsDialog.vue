@@ -32,7 +32,7 @@ watch(() => updates.requested, (show) => {
     tab.value = "updates";
     updates.requested = false;
   }
-});
+}, { immediate: true });
 const audit = ref<AuditEntry[]>([]);
 const known = ref<KnownHost[]>([]);
 
@@ -53,7 +53,7 @@ watch([open, tab], async ([isOpen, current]) => {
   } catch (e) {
     toasts.error(e);
   }
-});
+}, { immediate: true });
 
 function pickTheme(id: string) {
   v.theme = id;

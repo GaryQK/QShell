@@ -3,7 +3,7 @@ import { dateFormat } from "@/lib/dates";
 import {
   Activity, ArchiveRestore, Bell, BellOff, Copy, Settings2, RefreshCw, Plus, Box, Boxes, Download, FileText, HardDrive, Layers, Network, Pause, Play, RotateCw, Search, Square, SquareTerminal, Trash2, Workflow,
 } from "@lucide/vue";
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import DockerOutput from "./DockerOutput.vue";
 import ContainerMetrics from "./ContainerMetrics.vue";
@@ -22,7 +22,6 @@ import ComposeDialog from "./ComposeDialog.vue";
 import EmptyState from "@/components/EmptyState.vue";
 import TargetSelect from "@/components/TargetSelect.vue";
 import AppDialog from "@/components/ui/AppDialog.vue";
-import FileEditor from "@/features/files/FileEditor.vue";
 import { api, savedTarget, type ComposeDocument } from "@/lib/api";
 import { composeProjects, containerName, portList, type ComposeAction, type Container, type Image, type Net, type Project, type Stats, type Volume } from "@/lib/docker";
 import { formatBytes } from "@/lib/format";
@@ -32,6 +31,7 @@ import { errorText, useToastStore } from "@/stores/toasts";
 import { useUiStore } from "@/stores/ui";
 
 type Tab = "containers" | "compose" | "images" | "volumes" | "networks";
+const FileEditor = defineAsyncComponent(() => import("@/features/files/FileEditor.vue"));
 const { t } = useI18n();
 const ui = useUiStore();
 const sudo = useSudoStore();
@@ -105,6 +105,8 @@ watch([target, enabled, route], () => {
 const pulling = ref(false);
 const imageName = ref("");
 const editing = ref<{ file: { name: string; path: string }; document: ComposeDocument } | null>(null);
+const editorUsed = ref(false);
+watch(editing, (file) => { if (file) editorUsed.value = true; }, { flush: "sync" });
 
 const hit = (text: string) => text.toLowerCase().includes(query.value.toLowerCase().trim());
 const projects = computed(() => composeProjects(containers.value));
@@ -161,7 +163,7 @@ function resetStats() {
   stats.value = {};
 }
 function visible() {
-  return ui.view === "docker" && tab.value === "containers" && data.vault?.unlocked && !document.hidden;
+  return ui.view === "docker" && tab.value === "containers" && data.vault?.unlocked && !ui.hidden && !document.hidden;
 }
 const readAt = new Map<string, number>();
 async function loadStats() {
@@ -469,6 +471,6 @@ const builtinNetworks = ["bridge", "host", "none"];
       </template>
     </AppDialog>
     <DockerOutput v-if="output && data.vault?.unlocked && ui.view === 'docker'" :key="output.container ?? output.title" v-bind="output" :host="target" @close="closeOutput" />
-    <FileEditor :target="target" :file="editing?.file ?? null" :compose="editing?.document" :host="picker?.nameOf(target) ?? target" @close="editing = null" />
+    <FileEditor v-if="editorUsed" :target="target" :file="editing?.file ?? null" :compose="editing?.document" :host="picker?.nameOf(target) ?? target" @close="editing = null" />
   </div>
 </template>

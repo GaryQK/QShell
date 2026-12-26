@@ -30,7 +30,7 @@ pub enum Root {
 }
 
 /// Answers all three questions in one round trip.
-async fn root(connection: &Connection) -> Result<Root> {
+pub(crate) async fn root(connection: &Connection) -> Result<Root> {
     let mut known = connection.checks.root.lock().await;
     if let Some(root) = known.get() {
         return Ok(root);

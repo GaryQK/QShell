@@ -553,6 +553,25 @@ mod files {
 
     #[tokio::test]
     #[ignore = "needs docker/test"]
+    async fn large_folders_are_complete_and_the_extra_channel_is_reused() {
+        let b = bench().await;
+        b.sh("seq -f 'a-file-with-a-long-name-%05g' 1 3000 | xargs touch; mkdir sub; ln -s sub link; mkdir locked; chmod 0 locked").await;
+        for _ in 0..2 {
+            let listing = b.remote.list(&b.dir).await.unwrap();
+            assert_eq!(listing.entries.len(), 3003);
+            let names: std::collections::HashSet<_> = listing.entries.iter().map(|e| &e.name).collect();
+            assert_eq!(names.len(), 3003, "no name may be missing or doubled");
+            assert!(listing.entries.iter().any(|e| e.name == "link" && e.is_link && e.is_dir));
+            assert!(listing.entries.iter().all(|e| e.owner == "qshell"));
+        }
+        let channels = b.remote.connection.exec("pgrep -P $PPID -c sftp || true").await.unwrap();
+        assert!(String::from_utf8_lossy(&channels.stdout).trim().parse::<u32>().unwrap() <= 2);
+        let locked = b.remote.list(&format!("{}/locked", b.dir)).await;
+        assert!(matches!(locked, Err(Error::Denied)));
+    }
+
+    #[tokio::test]
+    #[ignore = "needs docker/test"]
     async fn files_round_trip_intact() {
         let b = bench().await;
         b.sh("head -c 30000000 /dev/urandom > 'big file.bin'").await;

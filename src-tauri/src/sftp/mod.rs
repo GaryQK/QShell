@@ -11,8 +11,8 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use futures_util::{stream, StreamExt};
 use russh::{client::Msg, Channel, ChannelMsg};
 use russh_sftp::{
-    client::{error::Error as SftpError, SftpSession},
-    protocol::{FileAttributes, FileType, OpenFlags, StatusCode},
+    client::{error::Error as SftpError, Config, RawSftpSession, SftpSession},
+    protocol::{FileAttributes, FileType, OpenFlags, SftpString, StatusCode},
 };
 use serde::Serialize;
 use tokio::{io::{AsyncReadExt, AsyncWriteExt}, sync::OnceCell, time::timeout};
@@ -42,10 +42,33 @@ impl From<SftpError> for Error {
     }
 }
 
+/// Fills the 2 MB window that servers grant a channel. Uploads over distant
+/// connections would otherwise mostly wait for confirmations.
+const WRITES_IN_FLIGHT: usize = 64;
+
+/// Servers send about 100 names per request. A folder that itself takes up more
+/// than this holds several hundred, which is worth a channel of its own.
+const LARGE_FOLDER: u64 = 16 * 1024;
+const LISTER_IDLE: Duration = Duration::from_secs(30);
+
+/// A second SFTP channel for large folders. It can have many requests under way
+/// at once, which the high-level session does not offer.
+struct Lister {
+    raw: Arc<RawSftpSession>,
+    used: std::time::Instant,
+}
+
+impl Drop for Lister {
+    fn drop(&mut self) {
+        let _ = self.raw.close_session();
+    }
+}
+
 pub struct Remote {
     pub sftp: SftpSession,
     /// SFTP reports numeric ids only, so names come from these files.
     names: OnceCell<(HashMap<u32, String>, HashMap<u32, String>)>,
+    lister: Arc<tokio::sync::Mutex<Option<Lister>>>,
     pub connection: Arc<Connection>,
     edits: tokio::sync::Mutex<()>,
 }
@@ -222,7 +245,8 @@ pub(crate) async fn start_subsystem(mut channel: Channel<Msg>, name: &str) -> Re
                 }
             }
         }
-        SftpSession::new(channel.into_stream()).await.map_err(|e| match e {
+        let config = Config { max_concurrent_writes: WRITES_IN_FLIGHT, ..Default::default() };
+        SftpSession::new_with_config(channel.into_stream(), config).await.map_err(|e| match e {
             SftpError::Timeout => Error::SftpStartTimeout,
             SftpError::UnexpectedBehavior(_) | SftpError::IO(_) => Error::SftpUnavailable,
             other => other.into(),
@@ -233,8 +257,10 @@ pub(crate) async fn start_subsystem(mut channel: Channel<Msg>, name: &str) -> Re
 impl Remote {
     pub async fn open(connection: Arc<Connection>, channel: Channel<Msg>) -> Result<Self> {
         let sftp = start_subsystem(channel, "sftp").await?;
-        sftp.set_timeout(30);
-        Ok(Self { sftp, names: OnceCell::new(), connection, edits: Default::default() })
+        // Counts from sending a request, so it must cover a full window of
+        // uploaded data on a slow line.
+        sftp.set_timeout(60);
+        Ok(Self { sftp, names: OnceCell::new(), lister: Default::default(), connection, edits: Default::default() })
     }
 
     /// An empty path means initial navigation. Only then may we substitute the
@@ -251,34 +277,117 @@ impl Remote {
         }
     }
 
-    async fn list_dir(&self, path: &str) -> Result<Listing> {
-        let path = if path == "/" {
-            path.to_owned()
-        } else {
-            timeout(Duration::from_secs(8), self.sftp.canonicalize(path)).await
-                .map_err(|_| Error::SftpTimeout)??.to_string_lossy().into_owned()
+    async fn read_folder(&self, path: &str, large: bool) -> Result<Vec<(SftpString, FileAttributes)>> {
+        if large {
+            match self.read_large_folder(path).await {
+                Err(e @ (Error::Denied | Error::NotFound(_))) => return Err(e),
+                // The server may not allow another channel. The usual way works.
+                Err(_) => {}
+                found => return found,
+            }
+        }
+        let listed = self.sftp.read_dir(path).await?;
+        Ok(listed.map(|item| (item.file_name(), item.metadata())).collect())
+    }
+
+    /// Asks for many batches of names at once instead of one after the other.
+    async fn read_large_folder(&self, path: &str) -> Result<Vec<(SftpString, FileAttributes)>> {
+        let raw = self.lister().await?;
+        let handle = raw.opendir(path).await?.handle;
+        let mut found = Vec::new();
+        let mut width = 8;
+        let result = 'reading: loop {
+            let mut replies: stream::FuturesUnordered<_> =
+                (0..width).map(|_| raw.readdir(handle.clone())).collect();
+            let mut finished = false;
+            while let Some(reply) = replies.next().await {
+                match reply {
+                    Ok(names) => found.extend(names.files.into_iter().map(|f| (f.filename, f.attrs))),
+                    Err(SftpError::Status(s)) if s.status_code == StatusCode::Eof => finished = true,
+                    Err(e) => break 'reading Err(e.into()),
+                }
+            }
+            if finished {
+                break Ok(found);
+            }
+            width = 32;
         };
-        let listed = self.sftp.read_dir(path.as_str()).await?;
+        tokio::spawn(async move {
+            let _ = raw.close(handle).await;
+        });
+        result
+    }
+
+    async fn lister(&self) -> Result<Arc<RawSftpSession>> {
+        let mut slot = self.lister.lock().await;
+        if let Some(lister) = slot.as_mut() {
+            lister.used = std::time::Instant::now();
+            return Ok(lister.raw.clone());
+        }
+        let raw = timeout(Duration::from_secs(8), async {
+            let mut channel = self.connection.open_session().await?;
+            channel.request_subsystem(true, "sftp").await?;
+            while !matches!(channel.wait().await, Some(ChannelMsg::Success)) {
+                if self.connection.is_closed() {
+                    return Err(Error::SftpUnavailable);
+                }
+            }
+            let raw = RawSftpSession::new(channel.into_stream());
+            raw.init().await?;
+            Ok(Arc::new(raw))
+        }).await.map_err(|_| Error::SftpStartTimeout)??;
+        *slot = Some(Lister { raw: raw.clone(), used: std::time::Instant::now() });
+        // Servers limit the channels per login, so give this one back soon.
+        let slot = Arc::downgrade(&self.lister);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(LISTER_IDLE).await;
+                let Some(slot) = slot.upgrade() else { return };
+                let mut slot = slot.lock().await;
+                if slot.as_ref().is_none_or(|l| l.used.elapsed() >= LISTER_IDLE) {
+                    *slot = None;
+                    return;
+                }
+            }
+        });
+        Ok(raw)
+    }
+
+    async fn list_dir(&self, path: &str) -> Result<Listing> {
+        // Everything that does not depend on an earlier answer is asked at once.
+        let read = async {
+            let (path, folder) = if path == "/" {
+                (path.to_owned(), None)
+            } else {
+                timeout(Duration::from_secs(8), async {
+                    let (path, folder) =
+                        tokio::join!(self.sftp.canonicalize(path), self.sftp.metadata(path));
+                    Ok::<_, Error>((path?.to_string_lossy().into_owned(), folder.ok()))
+                }).await.map_err(|_| Error::SftpTimeout)??
+            };
+            let large = folder.and_then(|f| f.size).is_some_and(|size| size > LARGE_FOLDER);
+            Ok::<_, Error>((self.read_folder(&path, large).await?, path))
+        };
         // Optional metadata must not hold up browsing a restricted filesystem.
         // Cache even an empty lookup for this channel. A restricted NAS may never
         // expose /etc; numeric IDs are sufficient and avoid a delay on each visit.
-        let (users, groups) = self.names.get_or_init(|| async {
+        let names = self.names.get_or_init(|| async {
             timeout(Duration::from_millis(800), async {
                 tokio::join!(read_names(&self.sftp, "/etc/passwd"), read_names(&self.sftp, "/etc/group"))
             }).await.unwrap_or_default()
-        }).await;
+        });
+        let (read, (users, groups)) = tokio::join!(read, names);
+        let (listed, path) = read?;
         let mut entries = Vec::new();
-        for item in listed {
-            let raw = item.file_name();
+        for (raw, meta) in listed {
             let name = raw.to_string_lossy().into_owned();
             if name == "." || name == ".." {
                 continue;
             }
-            let meta = item.metadata();
             entries.push(Entry {
                 unreadable: raw.to_str().is_err(),
-                is_dir: item.file_type() == FileType::Dir,
-                is_link: item.file_type() == FileType::Symlink,
+                is_dir: meta.file_type() == FileType::Dir,
+                is_link: meta.file_type() == FileType::Symlink,
                 size: meta.size.unwrap_or(0),
                 modified: meta.mtime,
                 mode: meta.permissions.map(|p| p & 0o7777),
@@ -290,7 +399,7 @@ impl Remote {
         }
         // Bound both concurrency and total wait for slow or dangling links.
         let links = entries.iter_mut().filter(|e| e.is_link && !e.unreadable);
-        let follow = stream::iter(links).for_each_concurrent(8, |entry| async {
+        let follow = stream::iter(links).for_each_concurrent(32, |entry| async {
             if let Ok(meta) = self.sftp.metadata(entry.path.as_str()).await {
                 entry.is_dir = meta.is_dir();
                 entry.size = meta.size.unwrap_or(0);

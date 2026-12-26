@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { defineAsyncComponent, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { rememberBounds } from "@/lib/windowBounds";
@@ -13,10 +13,7 @@ import StatusBar from "@/components/shell/StatusBar.vue";
 import TitleBar from "@/components/shell/TitleBar.vue";
 import ToastStack from "@/components/ui/ToastStack.vue";
 import FilesView from "@/features/files/FilesView.vue";
-import OpsView from "@/features/ops/OpsView.vue";
 import SudoDialog from "@/features/ops/SudoDialog.vue";
-import SettingsDialog from "@/features/settings/SettingsDialog.vue";
-import SyncView from "@/features/sync/SyncView.vue";
 import TerminalView from "@/features/terminal/TerminalView.vue";
 import VaultDialog from "@/features/vault/VaultDialog.vue";
 import VaultGate from "@/features/vault/VaultGate.vue";
@@ -27,13 +24,18 @@ import { useSettingsStore } from "@/stores/settings";
 import { useSyncStore } from "@/stores/sync";
 import { useToastStore } from "@/stores/toasts";
 import { useUpdateStore } from "@/stores/updates";
-import { useUiStore } from "@/stores/ui";
+import { useUiStore, type ViewId } from "@/stores/ui";
 
 const ui = useUiStore();
-// Load Docker on first use, then retain its selected host, filters and editor drafts.
+// Load these on first use, then retain their selected host, filters and drafts.
 const DockerView = defineAsyncComponent(() => import("@/features/docker/DockerView.vue"));
-const dockerVisited = ref(ui.view === "docker");
-watch(() => ui.view, view => { if (view === "docker") dockerVisited.value = true; });
+const OpsView = defineAsyncComponent(() => import("@/features/ops/OpsView.vue"));
+const SyncView = defineAsyncComponent(() => import("@/features/sync/SyncView.vue"));
+const SettingsDialog = defineAsyncComponent(() => import("@/features/settings/SettingsDialog.vue"));
+const visited = reactive(new Set<ViewId>());
+watch(() => ui.view, view => visited.add(view), { immediate: true, flush: "sync" });
+const settingsUsed = ref(false);
+watch(() => ui.settingsOpen, open => { if (open) settingsUsed.value = true; }, { flush: "sync" });
 const data = useDataStore();
 const settings = useSettingsStore();
 const sync = useSyncStore();
@@ -96,9 +98,9 @@ onBeforeUnmount(() => {
         <main class="relative min-w-0 flex-1">
           <TerminalView v-show="ui.view === 'terminal'" />
           <FilesView v-show="ui.view === 'files'" />
-          <OpsView v-show="ui.view === 'ops'" />
-          <div v-if="dockerVisited" v-show="ui.view === 'docker'" class="h-full"><DockerView /></div>
-          <SyncView v-show="ui.view === 'sync'" />
+          <div v-if="visited.has('ops')" v-show="ui.view === 'ops'" class="h-full"><OpsView /></div>
+          <div v-if="visited.has('docker')" v-show="ui.view === 'docker'" class="h-full"><DockerView /></div>
+          <div v-if="visited.has('sync')" v-show="ui.view === 'sync'" class="h-full"><SyncView /></div>
         </main>
       </div>
       <StatusBar v-show="data.vault.unlocked" class="max-md:hidden" />
@@ -106,7 +108,7 @@ onBeforeUnmount(() => {
       <CommandPalette />
       <AppDialog v-model:open="ui.shortcutsOpen" width="800px" :title="$t('keys.title')"><ShortcutList /></AppDialog>
       <VaultDialog v-model:open="ui.vaultOpen" />
-      <SettingsDialog v-model:open="ui.settingsOpen" />
+      <SettingsDialog v-if="settingsUsed" v-model:open="ui.settingsOpen" />
     </template>
     <AppDialog allow-locked v-model:open="updates.confirmQuit" :title="$t('pro.quitTitle')" :description="$t('pro.quitHint')">
       <template #footer>
