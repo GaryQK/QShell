@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1
 
 - Folders with many small files download and delete much faster, because files are handled side by side. A broken file channel is replaced once for all of them.
 - Faster over distant connections: large folders are read many entries at a time, uploads keep more data under way, and Docker access is found with fewer round trips.
