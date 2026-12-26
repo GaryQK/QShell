@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { clock } from "@/lib/dates";
 import { computed, onBeforeUnmount, ref } from "vue";
 import Sparkline from "@/components/Sparkline.vue";
 import { useDataStore } from "@/stores/data";
@@ -54,7 +55,7 @@ async function inspect(elevated: boolean) {
     if (!result || !valid()) return;
     if (session) health.drives(session, result);
     snapshot.value = result;
-    readAt.value = new Date().toLocaleTimeString();
+    readAt.value = clock.format(Date.now());
   } catch (err) {
     if (!valid()) return;
     if (session) health.drives(session);

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { dateFormat } from "@/lib/dates";
 import {
   Columns2, GripVertical, Link2, Star, ClipboardPaste, FolderTree, House, X, ArrowUp, Download, Eye, EyeOff, File, FileCode, FilePlus, FileUp, Folder, FolderOpen, FolderPlus, FolderSymlink, FolderUp,
   LoaderCircle, Pencil, RotateCw, ShieldEllipsis, SquareTerminal, Trash2, Upload,
@@ -352,7 +353,7 @@ function openTerminal() {
   ui.view = "terminal";
 }
 
-const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+const date = dateFormat({ dateStyle: "medium", timeStyle: "short" });
 const formatDate = (seconds: number | null) => (seconds === null ? "" : date.format(seconds * 1000));
 
 const stops: (() => void)[] = [];

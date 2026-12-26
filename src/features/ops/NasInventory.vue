@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { clock } from "@/lib/dates";
 import { computed, onBeforeUnmount, ref } from "vue";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useI18n } from "vue-i18n";
@@ -53,7 +54,7 @@ async function inspect(elevated: boolean) {
     if (!disposed && host === props.target && result) {
       admin.value = elevated;
       snapshot.value = result;
-      at.value = new Date().toLocaleTimeString();
+      at.value = clock.format(Date.now());
     }
   } catch (e) { error.value = errorText(e); }
   finally { ui.jobs--; busy.value = false; }

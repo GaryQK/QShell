@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { dateTime } from "@/lib/dates";
 import { computed, ref, onMounted, onBeforeUnmount, watch } from "vue";
 import { useNasHealthStore } from "@/stores/nasHealth";
 import { useUiStore } from "@/stores/ui";
@@ -45,7 +46,7 @@ async function inspect(storageOnly = false) {
       if (!result.checks.dsm) auto.value = false;
     }
     if (scope) health.storage(scope, report.value.checks.dsm ? report.value.nas : undefined);
-    readAt.value = new Date().toLocaleString();
+    readAt.value = dateTime.format(Date.now());
     error.value = "";
   } catch (e) {
     if (!valid()) return;

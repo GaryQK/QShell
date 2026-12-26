@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { dateTime } from "@/lib/dates";
 import { computed, onMounted, ref, shallowRef } from "vue";
 import { Box, HardDrive, Layers, Package, RefreshCw } from "@lucide/vue";
 import AppDialog from "@/components/ui/AppDialog.vue";
@@ -50,7 +51,7 @@ async function refresh() {
     if (epoch !== reports.generation) return;
     report.value = result;
     select(result[active.value] ? active.value : parts.find(key => !!result[key]) ?? "images");
-    timestamp.value = new Date().toLocaleString();
+    timestamp.value = dateTime.format(Date.now());
   } catch (e) { failure.value = errorText(e); }
   finally { loading.value = false; }
 }

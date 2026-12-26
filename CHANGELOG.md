@@ -1,6 +1,22 @@
 # Changelog
 
-## Unreleased
+## 0.1.0
+
+First release.
+
+- Terminal with tabs, split panes, search, reconnecting and snippets
+- Password, key, agent and keyboard-interactive logins, and jump hosts
+- SOCKS5, SOCKS4a, HTTP and command proxies
+- Local, remote and dynamic port forwarding
+- File browser with an editor and a transfer queue
+- Metrics, processes, systemd services and cron jobs
+- Docker containers, Compose projects, images, volumes and networks
+- Encrypted vault with an optional master password
+- End-to-end encrypted sync through WebDAV or a folder
+- Themes, theme import, and English and Simplified Chinese
+- Signed updates on desktop, with optional automatic checks and downloads
+
+### In detail
 
 - Docker: add a log center for up to four containers on one host, accessible from Containers and Compose. Merge complete lines with source labels, isolate failures, filter locally and export the paused selection. Cancel pending inspections and streams on close or lock. Keep container configuration out of log viewer responses.
 
@@ -47,17 +63,4 @@
 - Desktop: opt in to recover a regular SFTP download after stopping or restarting QShell. Recovery requires a saved host and confirmation; existing files are never replaced by this mode.
 - Synology diagnostics: show per-volume usage, free space, missing RAID members and rebuild or sync progress when available.
 
-## 0.1.0
-
-First release.
-
-- Terminal with tabs, split panes, search, reconnecting and snippets
-- Password, key, agent and keyboard-interactive logins, and jump hosts
-- SOCKS5, SOCKS4a, HTTP and command proxies
-- Local, remote and dynamic port forwarding
-- File browser with an editor and a transfer queue
-- Metrics, processes, systemd services and cron jobs
-- Docker containers, Compose projects, images, volumes and networks
-- Encrypted vault with an optional master password
-- End-to-end encrypted sync through WebDAV or a folder
-- Themes, theme import, and English and Simplified Chinese
+- Speed: share Docker connections between requests, and render only the visible part of long lists.

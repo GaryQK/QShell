@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { clock } from "@/lib/dates";
 import { computed } from "vue";
 import { ArrowDown, ArrowUp, Cpu, HardDrive, MemoryStick } from "@lucide/vue";
 import AppDialog from "@/components/ui/AppDialog.vue";
@@ -13,7 +14,6 @@ const fields = [
   ["rx", "pro.netReceive", ArrowDown, "text-success"], ["tx", "pro.netSend", ArrowUp, "text-accent"],
   ["read", "pro.diskRead", HardDrive, "text-accent-alt"], ["write", "pro.diskWrite", HardDrive, "text-warning"],
 ] as const;
-const clock = (at: number) => new Date(at).toLocaleTimeString();
 const cards = computed(() => fields.map(([key, label, icon, color]) => {
   const points = props.history?.points ?? [];
   // Plot only the current continuous run; an unavailable reading is not zero.
@@ -33,7 +33,7 @@ function display(key: keyof Point, value: number | null | undefined) {
 <template>
   <AppDialog :open="true" :title="title" :description="$t('pro.trendHint')" width="800px" @update:open="$emit('close')">
     <div v-if="history" class="mb-3 flex flex-wrap justify-between gap-2 text-xs tabular-nums text-muted">
-      <span>{{ clock(history.points[0]!.at) }} – {{ clock(history.current.at) }}</span>
+      <span>{{ clock.format(history.points[0]!.at) }} – {{ clock.format(history.current.at) }}</span>
       <span>{{ $t('pro.trendSamples', { n: history.points.length }) }}</span>
     </div>
     <p v-else class="mb-3 text-xs text-warning">{{ $t('pro.noStats') }}</p>

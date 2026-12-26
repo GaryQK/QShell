@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { dateFormat } from "@/lib/dates";
 import {
   Activity, ArchiveRestore, Bell, BellOff, Copy, Settings2, RefreshCw, Plus, Box, Boxes, Download, FileText, HardDrive, Layers, Network, Pause, Play, RotateCw, Search, Square, SquareTerminal, Trash2, Workflow,
 } from "@lucide/vue";
@@ -337,7 +338,7 @@ function openShell(c: Container) {
   ui.view = "terminal";
 }
 
-const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+const date = dateFormat({ dateStyle: "medium" });
 const stateColor: Record<string, string> = { running: "bg-success", paused: "bg-warning", restarting: "bg-warning animate-pulse", dead: "bg-danger" };
 const builtinNetworks = ["bridge", "host", "none"];
 </script>

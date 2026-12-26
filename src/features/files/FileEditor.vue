@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { clock, dateTime } from "@/lib/dates";
 import { indentWithTab } from "@codemirror/commands";
 import { openSearchPanel } from "@codemirror/search";
 import { HighlightStyle, LanguageDescription, syntaxHighlighting } from "@codemirror/language";
@@ -79,7 +80,7 @@ async function loadHistory(clear = false) {
       ? await api.composeHistory(props.target, props.compose, revision, clear)
       : await api.textHistory(props.target, props.file.path, revision, clear);
     if (generation !== historyGeneration || !view) return;
-    archive.value = stored.map(v => ({time:new Date(v.at).toLocaleString(), text:v.text}));
+    archive.value = stored.map(v => ({time:dateTime.format(v.at), text:v.text}));
     clearing.value = reviewing.value = false;
     current.value = view.state.sliceDoc();
     version.value = 0;
@@ -143,7 +144,7 @@ function restore() {
   compare.value=false;
 }
 function remember(text:string) {
-  snapshots.value = [{time:new Date().toLocaleTimeString(),text},...snapshots.value].slice(0,10);
+  snapshots.value = [{time:clock.format(Date.now()),text},...snapshots.value].slice(0,10);
 }
 const saving = ref(false);
 const asking = ref<"discard" | "conflict" | null>(null);

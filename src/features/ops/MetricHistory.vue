@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { dateFormat } from "@/lib/dates";
 import { Activity, CirclePause, CirclePlay, RotateCw, Trash2 } from "@lucide/vue";
 import { computed, onMounted, ref } from "vue";
 import AppDialog from "@/components/ui/AppDialog.vue";
@@ -24,7 +25,7 @@ const metrics = [
 ] as const;
 const charts = computed(() => history.value ? metrics.map(([key, label]) => ({ key, label, ...series(history.value!, key) })) : []);
 const samples = computed(() => history.value?.points.reduce((sum, p) => sum + p.count, 0) ?? 0);
-const time = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+const time = dateFormat({ month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
 // Serialize actions so that a slow read cannot revert a pause or clear.
 async function load(action: HistoryAction = "read", range = hours.value) {

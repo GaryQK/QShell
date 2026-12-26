@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { dateFormat, dateTime } from "@/lib/dates";
 import { Activity, Bell, History, Plus, RefreshCw, Settings2, X } from "@lucide/vue";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
@@ -29,7 +30,7 @@ const selected = ref("");
 const editing = ref(false);
 const draft = ref({ ...board.limits });
 const showLog = ref(false);
-const time = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const time = dateFormat({ hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const choices = computed(() => data.hosts.filter(h => !board.cards.some(c => c.host === h.id)));
 const live = computed(() => board.cards.filter(c => c.sample && !c.feed.error && !c.feed.stale).length);
 const pct = (n?: number | null) => n == null ? "—" : n.toFixed(1) + "%";
@@ -97,7 +98,7 @@ function save() {
         <p v-if="nas.alarms.length || nas.events.length" class="mb-2 text-muted">{{ $t('pro.nasBoardHint') }}</p>
         <div v-if="!showLog" class="max-h-72 overflow-auto">
           <div v-for="a in nas.alarms" :key="JSON.stringify([a.host,a.source,a.device])" class="flex flex-wrap items-center gap-3 border-t border-line p-2">
-            <time class="text-muted" :title="new Date(a.since).toLocaleString()">{{ $t('pro.driveAt', { time: new Date(a.at).toLocaleString() }) }}</time>
+            <time class="text-muted" :title="dateTime.format(a.since)">{{ $t('pro.driveAt', { time: dateTime.format(a.at) }) }}</time>
             <b>{{ data.hosts.find(h => h.id === a.host)?.name }}</b>
             <span>{{ $t('pro.nas_' + a.source) }} · {{ a.device }}</span>
             <span :class="a.missing ? 'text-warning' : 'text-danger'">{{ nasValue(a) }} <template v-if="a.missing">· {{ $t('pro.alertPending') }}</template></span>
@@ -106,7 +107,7 @@ function save() {
           </div>
           <p v-if="!active" class="p-4 text-center text-muted">{{ $t('pro.noActive') }}</p>
           <div v-for="{ host, name, alarm } in board.alarms" :key="JSON.stringify([host,alarm.metric,alarm.mount])" class="flex flex-wrap items-center gap-3 border-t border-line p-2">
-            <time class="text-muted" :title="new Date(alarm.since).toLocaleString()">{{ time.format(alarm.since) }}</time><b>{{ name }}</b>
+            <time class="text-muted" :title="dateTime.format(alarm.since)">{{ time.format(alarm.since) }}</time><b>{{ name }}</b>
             <span class="break-all">{{ $t(labels[alarm.metric]) }} {{ alarm.mount }}</span>
             <span class="text-danger">{{ alarm.missing ? $t('pro.alertPending') : alarm.value.toFixed(1) + unit(alarm.metric) }}</span>
             <span class="text-muted">{{ $t('pro.alertLimit') }} {{ board.limits[alarm.metric] }}{{ unit(alarm.metric) }}</span>
@@ -116,7 +117,7 @@ function save() {
         <div v-else class="max-h-72 overflow-auto">
           <p v-if="!log.length" class="p-4 text-center text-muted">{{ $t('pro.noEvents') }}</p>
           <div v-for="(e,i) in log" :key="i" class="flex flex-wrap items-center gap-3 border-t border-line p-2">
-            <time class="text-muted" :title="new Date(e.at).toLocaleString()">{{ time.format(e.at) }}</time>
+            <time class="text-muted" :title="dateTime.format(e.at)">{{ time.format(e.at) }}</time>
             <span v-if="'source' in e && e.adjusted" class="text-muted">{{ $t('pro.nasAdjusted') }}</span>
             <span v-else :class="e.raised ? 'text-danger' : 'text-success'">{{ $t(e.raised ? 'pro.alertRaised' : 'pro.alertRecovered') }}</span>
             <b>{{ data.hosts.find(h => h.id === e.host)?.name }}</b>
