@@ -91,14 +91,14 @@ impl Progress {
         }
         self.ready().await
     }
+    /// Waits before another attempt, or returns the error if it is final. The
+    /// caller counts the resume, since several files can share one.
     pub(super) async fn retry(&self, attempt: u8, error: Error) -> Result<()> {
         if attempt >= self.policy.retries
             || !matches!(error, Error::SftpClosed | Error::SftpTimeout)
         {
             return Err(error);
         }
-        self.resumes
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         tokio::select! {
             () = sleep(Duration::from_millis(400 << attempt)) => self.ready().await,
             () = self.cancel.cancelled() => Err(Error::Cancelled),

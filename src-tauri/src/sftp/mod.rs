@@ -8,7 +8,7 @@ pub mod transfer;
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-use futures_util::{stream, StreamExt};
+use futures_util::{stream, StreamExt, TryStreamExt};
 use russh::{client::Msg, Channel, ChannelMsg};
 use russh_sftp::{
     client::{error::Error as SftpError, Config, RawSftpSession, SftpSession},
@@ -160,6 +160,19 @@ impl Files {
     pub fn close(&self, target: &str) {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(target);
     }
+}
+
+/// How many small requests, such as removing a file, are under way at once.
+/// One after the other, each would take a round trip to the server.
+const AT_ONCE: usize = 32;
+
+/// An item below a folder.
+pub(crate) struct Found {
+    /// Relative to the folder, with forward slashes.
+    pub path: String,
+    pub depth: usize,
+    pub kind: FileType,
+    pub size: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -447,32 +460,67 @@ impl Remote {
         if !self.sftp.symlink_metadata(path).await?.is_dir() {
             return Ok(self.sftp.remove_file(path).await?);
         }
-        // Directories are recorded before their contents, then removed in
-        // reverse order.
-        let mut pending = vec![path.trim_end_matches('/').to_owned()];
-        let mut dirs = vec![];
-        while let Some(dir) = pending.pop() {
-            for item in self.sftp.read_dir(dir.as_str()).await? {
-                let raw = item.file_name();
-                let name = raw.to_str().map_err(|_| {
-                    Error::Invalid("the folder contains a file name that is not UTF-8".into())
-                })?;
-                if name == "." || name == ".." {
-                    continue;
-                }
-                let child = join(&dir, name);
-                if item.file_type() == FileType::Dir {
-                    pending.push(child);
-                } else {
-                    self.sftp.remove_file(child).await?;
+        let root = path.trim_end_matches('/');
+        let found = self.walk(root, || Ok(())).await?;
+        let (dirs, files): (Vec<_>, Vec<_>) = found.into_iter().partition(|f| f.kind == FileType::Dir);
+        stream::iter(files.into_iter().map(Ok::<_, Error>))
+            .try_for_each_concurrent(AT_ONCE, |file| async move {
+                Ok(self.sftp.remove_file(join(root, &file.path)).await?)
+            })
+            .await?;
+        // A folder can only go once those below it are gone.
+        let deepest = dirs.iter().map(|d| d.depth).max().unwrap_or(0);
+        for depth in (0..=deepest).rev() {
+            stream::iter(dirs.iter().filter(|d| d.depth == depth).map(Ok::<_, Error>))
+                .try_for_each_concurrent(AT_ONCE, |dir| async move {
+                    Ok(self.sftp.remove_dir(join(root, &dir.path)).await?)
+                })
+                .await?;
+        }
+        Ok(self.sftp.remove_dir(root).await?)
+    }
+
+    /// Lists everything below a folder, each folder before its contents. Links
+    /// are reported but never followed. `proceed` can stop a long listing.
+    pub(crate) async fn walk(
+        &self,
+        root: &str,
+        proceed: impl Fn() -> Result<()>,
+    ) -> Result<Vec<Found>> {
+        let mut found: Vec<Found> = vec![];
+        let mut level = vec![(String::new(), false)];
+        let mut depth = 0;
+        while !level.is_empty() {
+            let mut below = vec![];
+            let mut listings = stream::iter(level.into_iter().map(|(folder, large)| async move {
+                let path = if folder.is_empty() { root.to_owned() } else { join(root, &folder) };
+                self.read_folder(&path, large).await.map(|items| (folder, items))
+            }))
+            .buffer_unordered(8);
+            while let Some(listing) = listings.next().await {
+                proceed()?;
+                let (folder, items) = listing?;
+                for (raw, meta) in items {
+                    let name = raw.to_str().map_err(|_| {
+                        Error::Invalid("the folder contains a file name that is not UTF-8".into())
+                    })?;
+                    if name == "." || name == ".." {
+                        continue;
+                    }
+                    // A name with a slash would lead out of the folder.
+                    check_name(name)?;
+                    let path = if folder.is_empty() { name.to_owned() } else { join(&folder, name) };
+                    let (kind, size) = (meta.file_type(), meta.size.unwrap_or(0));
+                    if kind == FileType::Dir {
+                        below.push((path.clone(), size > LARGE_FOLDER));
+                    }
+                    found.push(Found { path, depth, kind, size });
                 }
             }
-            dirs.push(dir);
+            level = below;
+            depth += 1;
         }
-        for dir in dirs.into_iter().rev() {
-            self.sftp.remove_dir(dir).await?;
-        }
-        Ok(())
+        Ok(found)
     }
 
     /// Moves a finished temporary file into place, keeping the old file's

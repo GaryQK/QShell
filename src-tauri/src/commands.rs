@@ -420,12 +420,17 @@ pub async fn files_action(handle: AppHandle, app: App<'_>, target: String, paths
 
 #[tauri::command]
 pub async fn files_delete(handle: AppHandle, app: App<'_>, target: String, paths: Vec<String>) -> Result<()> {
+    use futures_util::TryStreamExt;
     let remote = remote(&handle, &app, &target).await?;
-    for path in paths {
-        remote.delete(&path).await?;
-        app.db.audit("file.delete", &path, "")?;
-    }
-    Ok(())
+    futures_util::stream::iter(paths.into_iter().map(Ok))
+        .try_for_each_concurrent(8, |path| {
+            let (remote, db) = (&remote, &app.db);
+            async move {
+                remote.delete(&path).await?;
+                db.audit("file.delete", &path, "")
+            }
+        })
+        .await
 }
 
 async fn editor_remote(handle: &AppHandle, app: &AppState, target: &str) -> Result<Arc<Remote>> {

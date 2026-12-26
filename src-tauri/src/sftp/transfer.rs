@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+use futures_util::{stream, StreamExt};
 use russh::ChannelMsg;
 use russh_sftp::protocol::FileType;
 use serde::{Deserialize, Serialize};
@@ -296,17 +297,134 @@ fn copy_error(error: std::io::Error) -> Error {
     }
 }
 
+/// Small files spend nearly all their time waiting for replies, so the files of
+/// a folder are copied side by side.
+const FILES_AT_ONCE: usize = 32;
+
+/// What the files of one job share.
+struct Group {
+    /// Ends all files after the first error, and with the job.
+    stop: CancellationToken,
+    /// Replaces a file channel that broke. One for all, because servers limit
+    /// the channels per login.
+    spare: tokio::sync::Mutex<Option<Arc<Remote>>>,
+}
+
+impl Group {
+    fn new(job: &Progress) -> Self {
+        Self { stop: job.cancel.child_token(), spare: Default::default() }
+    }
+
+    /// A working channel to continue with after `failed` broke.
+    async fn replace(
+        &self,
+        job: &Progress,
+        remote: &Remote,
+        failed: Option<&Arc<Remote>>,
+    ) -> Result<Arc<Remote>> {
+        let mut spare = self.spare.lock().await;
+        if let Some(current) = spare.as_ref() {
+            if failed.is_none_or(|f| !Arc::ptr_eq(f, current)) {
+                return Ok(current.clone());
+            }
+        }
+        job.resumes.fetch_add(1, Ordering::Relaxed);
+        let channel = remote.connection.open_session().await?;
+        let fresh = Arc::new(Remote::open(remote.connection.clone(), channel).await?);
+        Ok(spare.insert(fresh).clone())
+    }
+
+    /// Runs `work` for each item. After an error or a cancellation the others
+    /// are asked to stop, and get the time to remove their temporary files.
+    async fn each<T, F: std::future::Future<Output = Result<()>>>(
+        &self,
+        items: impl IntoIterator<Item = T>,
+        work: impl Fn(T) -> F,
+    ) -> Result<()> {
+        let failure = Mutex::new(None);
+        let (failure_ref, work) = (&failure, &work);
+        stream::iter(items)
+            .for_each_concurrent(FILES_AT_ONCE, |item| async move {
+                if self.stop.is_cancelled() {
+                    return;
+                }
+                if let Err(error) = work(item).await {
+                    failure_ref.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(error);
+                    self.stop.cancel();
+                }
+            })
+            .await;
+        match failure.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            Some(error) => Err(error),
+            None if self.stop.is_cancelled() => Err(Error::Cancelled),
+            None => Ok(()),
+        }
+    }
+}
+
+/// One file of a job, with its own count of copied bytes.
+struct Part<'a> {
+    job: &'a Progress,
+    group: &'a Group,
+    copied: AtomicU64,
+}
+
+impl<'a> Part<'a> {
+    fn new(job: &'a Progress, group: &'a Group) -> Self {
+        Self { job, group, copied: AtomicU64::new(0) }
+    }
+
+    async fn ready(&self) -> Result<()> {
+        tokio::select! {
+            biased;
+            () = self.group.stop.cancelled() => Err(Error::Cancelled),
+            ready = self.job.ready() => ready,
+        }
+    }
+
+    async fn pace(&self, bytes: usize) -> Result<()> {
+        tokio::select! {
+            biased;
+            () = self.group.stop.cancelled() => Err(Error::Cancelled),
+            ready = self.job.pace(bytes) => ready,
+        }
+    }
+
+    async fn replace(&self, remote: &Remote, failed: Option<&Arc<Remote>>) -> Result<Arc<Remote>> {
+        self.group.replace(self.job, remote, failed).await
+    }
+
+    fn copied(&self) -> u64 {
+        self.copied.load(Ordering::Relaxed)
+    }
+
+    fn advance(&self, bytes: usize) {
+        self.copied.fetch_add(bytes as u64, Ordering::Relaxed);
+        self.job.advance(bytes);
+    }
+
+    /// Goes back, or on, to what the other side is known to have.
+    fn resume_at(&self, offset: u64) {
+        let before = self.copied.swap(offset, Ordering::Relaxed);
+        if offset >= before {
+            self.job.done.fetch_add(offset - before, Ordering::Relaxed);
+        } else {
+            self.job.done.fetch_sub(before - offset, Ordering::Relaxed);
+        }
+    }
+}
+
 async fn copy(
     reader: &mut (impl AsyncRead + Unpin),
     writer: &mut (impl AsyncWrite + Unpin),
-    progress: &Progress,
+    progress: &Part<'_>,
 ) -> Result<()> {
     let mut buffer = vec![0u8; CHUNK];
     loop {
         progress.ready().await?;
         let read = tokio::select! {
             read = reader.read(&mut buffer) => read.map_err(copy_error)?,
-            () = progress.cancel.cancelled() => return Err(Error::Cancelled),
+            () = progress.group.stop.cancelled() => return Err(Error::Cancelled),
         };
         if read == 0 {
             break;
@@ -314,7 +432,7 @@ async fn copy(
         progress.pace(read).await?;
         tokio::select! {
             written = writer.write_all(&buffer[..read]) => written.map_err(copy_error)?,
-            () = progress.cancel.cancelled() => return Err(Error::Cancelled),
+            () = progress.group.stop.cancelled() => return Err(Error::Cancelled),
         }
         progress.advance(read);
     }
@@ -402,83 +520,78 @@ async fn download(
     let meta = remote.sftp.metadata(source).await?;
     if !meta.is_dir() {
         progress.total.store(meta.size.unwrap_or(0), Ordering::Relaxed);
-        return download_file(remote, source, &target, progress, pane).await;
+        let group = Group::new(progress);
+        return download_file(remote, source, &target, &Part::new(progress, &group), pane).await;
     }
 
-    let mut files = vec![];
-    let mut pending = vec![(source.to_owned(), target)];
-    while let Some((from, to)) = pending.pop() {
-        progress.ready().await?;
-        if pane { tokio::fs::create_dir(&to).await?; }
-        else { tokio::fs::create_dir_all(&to).await?; }
-        for item in remote.sftp.read_dir(from.as_str()).await? {
-            if progress.cancel.is_cancelled() {
-                return Err(Error::Cancelled);
-            }
-            let raw = item.file_name();
-            let Ok(name) = raw.to_str() else {
-                return Err(Error::Invalid("the folder contains a file name that is not UTF-8".into()));
-            };
-            if name == "." || name == ".." {
-                continue;
-            }
-            let (from, to) = (join(&from, name), to.join(local_name(name)));
-            match item.file_type() {
-                FileType::Dir => pending.push((from, to)),
-                FileType::File => {
-                    let size = item.metadata().size.unwrap_or(0);
-                    progress.total.fetch_add(size, Ordering::Relaxed);
-                    files.push((from, to));
-                }
-                // Links may point outside the folder or form loops, and
-                // devices and sockets have no content to copy.
-                _ => {}
-            }
-        }
+    // Links may point outside the folder or form loops, and devices and sockets
+    // have no content to copy, so only folders and files are used below.
+    let found = remote
+        .walk(source, || if progress.cancel.is_cancelled() { Err(Error::Cancelled) } else { Ok(()) })
+        .await?;
+    progress.ready().await?;
+    let local = |path: &str| path.split('/').fold(target.clone(), |to, name| to.join(local_name(name)));
+    let create = async |to: &Path| {
+        if pane { tokio::fs::create_dir(to).await } else { tokio::fs::create_dir_all(to).await }
+    };
+    create(&target).await?;
+    for dir in found.iter().filter(|f| f.kind == FileType::Dir) {
+        create(&local(&dir.path)).await?;
     }
-    for (from, to) in files {
-        download_file(remote, &from, &to, progress, pane).await?;
-    }
-    Ok(())
+    let files: Vec<_> = found.iter().filter(|f| f.kind == FileType::File).collect();
+    progress.total.store(files.iter().map(|f| f.size).sum(), Ordering::Relaxed);
+    let group = Group::new(progress);
+    group
+        .each(files, |file| {
+            let (from, to) = (join(source, &file.path), local(&file.path));
+            let part = Part::new(progress, &group);
+            async move { download_file(remote, &from, &to, &part, pane).await }
+        })
+        .await
 }
 
 async fn download_file(
     remote: &Remote,
     source: &str,
     target: &Path,
-    progress: &Progress,
+    progress: &Part<'_>,
     exclusive: bool,
 ) -> Result<()> {
     let mut part = target.as_os_str().to_owned();
     part.push(format!(".{}.qshell-part", uuid::Uuid::new_v4()));
     let part = PathBuf::from(part);
-    let mut reader = remote.sftp.open(source).await?;
+    progress.ready().await?;
+    let spare = progress.group.spare.lock().await.clone();
+    let mut reader = spare.as_deref().unwrap_or(remote).sftp.open(source).await?;
     let before = reader.metadata().await?;
     let writer = tokio::fs::OpenOptions::new().create_new(true).read(true).write(true).open(&part).await?;
     let result = async {
         let mut writer=writer;
-        let start = progress.done();
+        let mut spare = spare;
         // A closed file channel need not mean that the SSH login is gone.
         // Only resume after a completed chunk, never retry the final rename.
         let mut attempt = 0;
         let mut result = copy(&mut reader, &mut writer, progress).await;
         while let Err(error) = result {
-            let offset = progress.done() - start;
-            if offset == 0 || before.mtime.is_none() || before.size.is_none() { return Err(error); }
-            progress.retry(attempt, error).await?;
+            let offset = progress.copied();
+            // A file that had just begun may go on once others show that the
+            // job works. On its own, no progress means that it never did.
+            if progress.job.done() == 0 || before.mtime.is_none() || before.size.is_none() { return Err(error); }
+            progress.job.retry(attempt, error).await?;
             attempt += 1;
             writer.flush().await?;
             if writer.metadata().await?.len() != offset { return Err(Error::Conflict); }
-            let fresh = super::start_subsystem(remote.connection.open_session().await?, "sftp").await?;
-            let mut reader = fresh.open(source).await?;
+            let fresh = progress.replace(remote, spare.as_ref()).await?;
+            let mut reader = fresh.sftp.open(source).await?;
+            spare = Some(fresh);
             let now = reader.metadata().await?;
             if before.size != now.size || before.mtime != now.mtime { return Err(Error::Conflict); }
             // Size and mtime alone cannot distinguish same-second replacements.
             writer.rewind().await?;
-            verify_prefix(&mut writer, &mut reader, offset, progress).await?;
+            verify_prefix(&mut writer, &mut reader, offset, progress.job).await?;
             result = copy(&mut reader, &mut writer, progress).await;
         }
-        if before.size.is_some_and(|n| n != progress.done() - start) { return Err(Error::Conflict); }
+        if before.size.is_some_and(|n| n != progress.copied()) { return Err(Error::Conflict); }
         drop(writer);
         if exclusive {
             // Another queued copy may have published this name while we read.
@@ -532,7 +645,8 @@ async fn upload(
     let meta = tokio::fs::metadata(source).await?;
     if meta.is_file() {
         progress.total.store(meta.len(), Ordering::Relaxed);
-        return upload_file(remote, source, &target, progress, pane).await;
+        let group = Group::new(progress);
+        return upload_file(remote, source, &target, &Part::new(progress, &group), pane).await;
     }
 
     let root = source.to_owned();
@@ -546,17 +660,22 @@ async fn upload(
     if !pane && remote.connection.exec("command -v tar && command -v gzip").await?.code == Some(0) {
         return upload_archive(remote, source, tree, &target, progress).await;
     }
-    for item in tree {
+    // Each folder comes before its contents.
+    for dir in tree.iter().filter(|item| item.is_dir) {
         progress.ready().await?;
-        let to = join(&target, &item.path);
-        if item.is_dir {
-            if pane { remote.sftp.create_dir(to.as_str()).await?; }
-            else { ensure_dir(remote, &to).await?; }
-        } else {
-            upload_file(remote, &source.join(&item.path), &to, progress, pane).await?;
-        }
+        let to = join(&target, &dir.path);
+        if pane { remote.sftp.create_dir(to.as_str()).await?; }
+        else { ensure_dir(remote, &to).await?; }
     }
-    Ok(())
+    let files: Vec<_> = tree.iter().filter(|item| !item.is_dir).collect();
+    let group = Group::new(progress);
+    group
+        .each(files, |item| {
+            let (from, to) = (source.join(&item.path), join(&target, &item.path));
+            let part = Part::new(progress, &group);
+            async move { upload_file(remote, &from, &to, &part, pane).await }
+        })
+        .await
 }
 
 async fn ensure_dir(remote: &Remote, path: &str) -> Result<()> {
@@ -578,28 +697,28 @@ async fn upload_file(
     remote: &Remote,
     source: &Path,
     target: &str,
-    progress: &Progress,
+    progress: &Part<'_>,
     exclusive: bool,
 ) -> Result<()> {
     use russh_sftp::protocol::OpenFlags;
+    progress.ready().await?;
     let part = part_name(target);
     let mut reader = tokio::fs::File::open(source).await?;
     let before = reader.metadata().await?;
-    let start = progress.done();
     // Only clean up a temporary path that we created exclusively.
-    let mut recovered = None;
-    let writer = remote.sftp.open_with_flags(part.as_str(), OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE).await?;
+    let mut recovered = progress.group.spare.lock().await.clone();
+    let writer = recovered.as_deref().unwrap_or(remote).sftp.open_with_flags(part.as_str(), OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE).await?;
     let result = async {
         let mut writer=writer;
         let mut result = copy(&mut reader, &mut writer, progress).await;
         drop(writer);
         let mut attempt = 0;
         while let Err(error) = result {
-            if progress.done() == start { return Err(error); }
-            progress.retry(attempt, error).await?;
+            if progress.job.done() == 0 { return Err(error); }
+            progress.job.retry(attempt, error).await?;
             attempt += 1;
-            let channel = remote.connection.open_session().await?;
-            let fresh = recovered.insert(Remote::open(remote.connection.clone(), channel).await?);
+            let fresh = progress.replace(remote, recovered.as_ref()).await?;
+            let fresh = recovered.insert(fresh);
             let meta = fresh.sftp.symlink_metadata(part.as_str()).await?;
             let offset = meta.size.ok_or(Error::Conflict)?;
             if meta.file_type() != FileType::File || offset > before.len() || reader.metadata().await?.modified()? != before.modified()? {
@@ -609,18 +728,18 @@ async fn upload_file(
             // Verify the temporary prefix before appending to it.
             reader.rewind().await?;
             let mut dest = fresh.sftp.open_with_flags(part.as_str(), OpenFlags::READ | OpenFlags::WRITE).await?;
-            verify_prefix(&mut reader, &mut dest, offset, progress).await?;
+            verify_prefix(&mut reader, &mut dest, offset, progress.job).await?;
             if dest.metadata().await?.size != Some(offset) { return Err(Error::Conflict); }
             dest.seek(std::io::SeekFrom::Start(offset)).await?;
-            progress.done.store(start+offset,Ordering::Relaxed);
+            progress.resume_at(offset);
             result = copy(&mut reader, &mut dest, progress).await;
         }
-        if progress.done()-start != before.len() {return Err(Error::Conflict);}
-        publish(recovered.as_ref().unwrap_or(remote), &part, target, exclusive).await
+        if progress.copied() != before.len() {return Err(Error::Conflict);}
+        publish(recovered.as_deref().unwrap_or(remote), &part, target, exclusive).await
     }
     .await;
     if result.is_err() {
-        let _ = recovered.as_ref().unwrap_or(remote).sftp.remove_file(part.as_str()).await;
+        let _ = recovered.as_deref().unwrap_or(remote).sftp.remove_file(part.as_str()).await;
     }
     result
 }

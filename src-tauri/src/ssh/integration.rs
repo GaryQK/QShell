@@ -572,6 +572,51 @@ mod files {
 
     #[tokio::test]
     #[ignore = "needs docker/test"]
+    async fn folders_download_side_by_side_and_clean_up_after_errors() {
+        let b = bench().await;
+        b.sh("for d in 1 2 3; do mkdir -p t/d$d/e; for f in $(seq 60); do echo $d-$f > t/d$d/e/$f; done; done; : > t/empty; mkdir t/none; ln -s /etc t/link").await;
+        let local = b.local.to_str().unwrap();
+        let down = b.transfer(false, &format!("{}/t", b.dir), local, OnConflict::Ask).await;
+        assert_eq!((down.state, down.done), (State::Done, down.total));
+        let root = b.local.join("t");
+        for d in 1..=3 {
+            for f in 1..=60 {
+                assert_eq!(std::fs::read_to_string(root.join(format!("d{d}/e/{f}"))).unwrap(), format!("{d}-{f}\n"));
+            }
+        }
+        assert!(root.join("none").is_dir() && root.join("empty").is_file() && !root.join("link").exists());
+
+        // One unreadable file fails the job, without partial files left behind.
+        b.sh("chmod 0 t/d2/e/30; for f in 1 2 3; do head -c 30000000 /dev/zero > t/big$f; done").await;
+        std::fs::remove_dir_all(&root).unwrap();
+        let failed = b.transfer(false, &format!("{}/t", b.dir), local, OnConflict::Ask).await;
+        assert_eq!(failed.state, State::Failed { error: Error::Denied });
+        let leftovers = |dir: &Path| walk(dir).into_iter().filter(|p| p.to_string_lossy().contains(".qshell-part")).count();
+        assert_eq!(leftovers(&root), 0);
+
+        // The same after a cancellation.
+        b.sh("chmod 644 t/d2/e/30").await;
+        std::fs::remove_dir_all(&root).unwrap();
+        let (id, mut updates) = b.start(false, &format!("{}/t", b.dir), local, OnConflict::Ask);
+        while updates.recv().await.unwrap().done < 1_000_000 {}
+        b.transfers.cancel(&id);
+        assert_eq!(Bench::finish(updates).await.state, State::Cancelled);
+        assert_eq!(leftovers(&root), 0);
+
+        // Deleting removes the link, not what it points to.
+        b.remote.delete(&format!("{}/t", b.dir)).await.unwrap();
+        assert_eq!(b.sh("ls -A; test -f /etc/passwd && echo safe").await, "safe");
+    }
+
+    fn walk(dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir).into_iter().flatten().flatten().flat_map(|e| {
+            let path = e.path();
+            if path.is_dir() { walk(&path) } else { vec![path] }
+        }).collect()
+    }
+
+    #[tokio::test]
+    #[ignore = "needs docker/test"]
     async fn files_round_trip_intact() {
         let b = bench().await;
         b.sh("head -c 30000000 /dev/urandom > 'big file.bin'").await;
@@ -932,6 +977,31 @@ mod files {
         let fresh = Remote::open(connection.clone(), channel).await.unwrap();
         assert!(fresh.sftp.read(format!("{}/checkpoint.bin", b.dir)).await.unwrap() == bytes);
         assert_eq!(b.sh("ls -A").await, "checkpoint.bin");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs docker/test"]
+    async fn folder_transfers_share_one_new_channel_after_a_break() {
+        let b = bench().await;
+        const COUNT: usize = 12;
+        let size = 4 * 1024 * 1024;
+        let bytes = |n: usize| (0..size).map(|i| ((i + n) % 251) as u8).collect::<Vec<_>>();
+        let folder = b.local.join("many");
+        std::fs::create_dir(&folder).unwrap();
+        for n in 0..COUNT {
+            std::fs::write(folder.join(format!("{n}.bin")), bytes(n)).unwrap();
+        }
+        let up = b.transfer(true, folder.to_str().unwrap(), &b.dir, OnConflict::Ask).await;
+        assert_eq!(up.state, State::Done);
+        std::fs::remove_dir_all(&folder).unwrap();
+        let job = b.start(false, &format!("{}/many", b.dir), b.local.to_str().unwrap(), OnConflict::Ask);
+        interrupt_and_resume(&b, job, size * COUNT).await;
+        for n in 0..COUNT {
+            assert!(std::fs::read(folder.join(format!("{n}.bin"))).unwrap() == bytes(n), "file {n}");
+        }
+        let channels = b.remote.connection.exec("pgrep -P $PPID -c sftp || true").await.unwrap();
+        let open: u32 = String::from_utf8_lossy(&channels.stdout).trim().parse().unwrap();
+        assert!(open <= 2, "{open} file channels are open");
     }
 
     async fn interrupt_and_resume(
