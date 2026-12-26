@@ -14,7 +14,7 @@ const changed = computed(() => question.value?.kind === "hostKey" && question.va
 const fields = computed(() => {
   const q = question.value;
   if (q?.kind === "keyboard") return q.fields;
-  return q && q.kind !== "hostKey" ? [{ label: "", echo: false }] : [];
+  return q && q.kind !== "hostKey" && q.kind !== "command" ? [{ label: "", echo: false }] : [];
 });
 watch(current, () => (answers.value = fields.value.map(() => "")));
 
@@ -48,6 +48,17 @@ onBeforeUnmount(() => stops.forEach((stop) => stop()));
     <template #footer>
       <button class="q-btn" :class="{ 'q-btn-primary': changed }" @click="answer(null)">{{ $t("common.cancel") }}</button>
       <button class="q-btn" :class="changed ? 'text-danger!' : 'q-btn-primary'" @click="answer(['trust'])">{{ $t(changed ? "prompt.replaceKey" : "prompt.trust") }}</button>
+    </template>
+  </AppDialog>
+
+  <AppDialog v-else-if="question?.kind === 'command'" :key="current!.id" :open="true" :title="$t('prompt.command')" :description="$t('prompt.commandBody', { host: question.host })" width="540px" @update:open="answer(null)">
+    <div class="q-card flex gap-3.5 border-danger! p-4">
+      <ShieldAlert :size="22" class="shrink-0 text-danger" />
+      <code class="max-h-48 min-w-0 flex-1 overflow-auto font-mono text-xs leading-relaxed break-all whitespace-pre-wrap" data-selectable>{{ question.command }}</code>
+    </div>
+    <template #footer>
+      <button class="q-btn text-danger!" @click="answer(['run'])">{{ $t("prompt.runCommand") }}</button>
+      <button class="q-btn q-btn-primary" @click="answer(null)">{{ $t("common.cancel") }}</button>
     </template>
   </AppDialog>
 

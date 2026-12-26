@@ -84,6 +84,8 @@ pub enum Error {
     SyncPassphrase,
     #[error("the remote command timed out")]
     CommandTimeout,
+    #[error("this proxy command has not been approved on this device")]
+    CommandNotApproved,
     #[error("the connection timed out")]
     Timeout,
     #[error("cancelled")]
@@ -147,6 +149,7 @@ impl Error {
             Self::SyncLogin => "sync_login",
             Self::SyncPassphrase => "sync_passphrase",
             Self::CommandTimeout => "command_timeout",
+            Self::CommandNotApproved => "command_not_approved",
             Self::Timeout => "timeout",
             Self::Cancelled => "cancelled",
             Self::NotFound(_) => "not_found",

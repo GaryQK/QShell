@@ -165,6 +165,8 @@ impl Files {
 /// How many small requests, such as removing a file, are under way at once.
 /// One after the other, each would take a round trip to the server.
 const AT_ONCE: usize = 32;
+const MAX_DEPTH: usize = 200;
+const MAX_ITEMS: usize = 1_000_000;
 
 /// An item below a folder.
 pub(crate) struct Found {
@@ -293,7 +295,7 @@ impl Remote {
     async fn read_folder(&self, path: &str, large: bool) -> Result<Vec<(SftpString, FileAttributes)>> {
         if large {
             match self.read_large_folder(path).await {
-                Err(e @ (Error::Denied | Error::NotFound(_))) => return Err(e),
+                Err(e @ (Error::Denied | Error::NotFound(_) | Error::Invalid(_))) => return Err(e),
                 // The server may not allow another channel. The usual way works.
                 Err(_) => {}
                 found => return found,
@@ -315,6 +317,9 @@ impl Remote {
             let mut finished = false;
             while let Some(reply) = replies.next().await {
                 match reply {
+                    Ok(_) if found.len() > MAX_ITEMS => {
+                        break 'reading Err(Error::Invalid("the folder has too many items".into()));
+                    }
                     Ok(names) => found.extend(names.files.into_iter().map(|f| (f.filename, f.attrs))),
                     Err(SftpError::Status(s)) if s.status_code == StatusCode::Eof => finished = true,
                     Err(e) => break 'reading Err(e.into()),
@@ -516,6 +521,11 @@ impl Remote {
                     }
                     found.push(Found { path, depth, kind, size });
                 }
+            }
+            // No real tree is like this, but a hostile server can invent one
+            // that never ends.
+            if depth >= MAX_DEPTH || found.len() > MAX_ITEMS {
+                return Err(Error::Invalid("the folder has too many or too deeply nested items".into()));
             }
             level = below;
             depth += 1;

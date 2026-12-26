@@ -515,7 +515,7 @@ const en: typeof zhCN = {
   },
   audit: {
     vault_unlock: "Vault unlocked", vault_unlock_failed: "Unlock failed", vault_password_set: "Master password set", vault_password_removed: "Master password off",
-    host_create: "Host added", host_update: "Host changed", host_delete: "Host deleted", host_import: "Hosts imported", hostkey_trusted: "Server key trusted", hostkey_replaced: "Server key replaced",
+    host_create: "Host added", host_update: "Host changed", host_delete: "Host deleted", host_import: "Hosts imported", proxy_command_approved: "Proxy command allowed", hostkey_trusted: "Server key trusted", hostkey_replaced: "Server key replaced",
     ssh_connect: "Connected", ssh_connect_failed: "Connection failed", file_delete: "Remote file deleted", process_kill: "Process ended", service_action: "Service controlled", crontab_save: "Jobs changed",
     docker_call: "Docker action", docker_compose: "Compose action", forward_start: "Forwarding started", sync_export: "File exported", sync_import: "File imported",
     sync_pairing_shown: "Pairing code shown", sync_paired: "Device paired", sync_deploy: "Sync server deployed",
@@ -572,6 +572,7 @@ const en: typeof zhCN = {
     keyNew: "First connection to this server", keyNewBody: "Check that the fingerprint matches the server. QShell will remember it.",
     keyChanged: "The server's key has changed", keyChangedBody: "The server may have been reinstalled, or someone may be impersonating it. Check with its administrator before replacing the key.",
     trust: "Trust and connect", replaceKey: "Replace and connect",
+    command: "Run a command on this computer?", commandBody: "Connecting to {host} runs the command below. It may have come from sync, an import or pairing. Cancel if you do not recognize it.", runCommand: "Trust and run",
     password: "Sign in to {host}", passphrase: "Unlock the key for {host}", keyboard: "Verify {host}", retry: "That was not correct. Try again.",
   },
   terminal: {
@@ -590,6 +591,7 @@ const en: typeof zhCN = {
     forward_denied: "SSH server refused forwarding. Check server policy and whether the remote port is already in use.",
     auth_failed: "The server rejected the login. Check the user name and credentials.", host_key_rejected: "The server key was not trusted, so the connection was cancelled.", cancelled: "Cancelled.",
     timeout_mobile: "The connection timed out. If the server is on your local network, allow QShell to access the local network in the system settings.",
+    command_not_approved: "This proxy would run a command that has not been confirmed. Connect to a host that uses it once and check the command, then test again.",
     timeout: "The connection timed out. Check the address, port and network.", io: "Network or file error: {message}", proxy: "Proxy connection failed: {message}",
     invalid_key: "The private key cannot be read: {message}", agent: "The SSH agent cannot be used: {message}", wrong_password: "Wrong password.",
     vault_locked: "The vault is locked.", vault_key_lost: "The vault key is missing from the system keychain. To protect your data, QShell did not create a new one. Restore the keychain and try again.",

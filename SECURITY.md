@@ -14,9 +14,13 @@ Only the latest release receives fixes. QShell has not had an independent audit.
 
 **While connecting.** Host keys are checked on every connection. A new or changed key always needs your confirmation. A failing proxy ends the connection attempt instead of falling back to a direct one. Forwarded connections from the server are refused unless you opened that port.
 
-**Administrator rights.** When something needs sudo, QShell first offers it the password you signed in with, once per connection and only to that same server. If sudo does not accept it, or you signed in with a key, QShell asks. The login password stays in memory only on that connection. A separately entered sudo password is kept in memory until you quit or lock QShell. Both are sent on standard input, so they do not appear in process lists.
+**Administrator rights.** When something needs sudo, QShell first offers it the password you signed in with, once per connection and only to that same server. If sudo does not accept it, or you signed in with a key, QShell asks. The login password stays in memory only on that connection. A separately entered sudo password is kept in memory until you quit or lock QShell, and is used only for the server that accepted it: the same address, port, user and host key. Both are sent on standard input, so they do not appear in process lists.
 
 **Terminal reconnection.** A replacement shell uses normal SSH authentication and host key checks. Saved targets are checked against the pane's original endpoint fields and the pooled login. The configured proxy and jump host references are compared, not a full snapshot of their upstream configuration. Locking cancels pending terminal logins, not established sessions. An OSC 7 directory is untrusted: QShell never sends it automatically as terminal input. Review the quoted command and the current shell prompt before confirming. Do not confirm while another program is reading input.
+
+**Proxy commands.** A `ProxyCommand` runs a program on your computer. One you type yourself is trusted. One that arrives by sync, import or pairing is shown in full and runs only after you approve it on that device. A changed command asks again.
+
+**Pasting.** Control characters are removed from pasted text, since a web page can hide escape sequences in it. Several lines need confirmation when the shell could run them at once.
 
 **Batch commands.** Only explicitly selected saved hosts are eligible. Review the exact command, accounts and endpoints before confirming. The backend checks the saved targets again and compares authenticated peers with the reviewed endpoints. Commands run as the SSH login, which may already be privileged. QShell does not supply sudo credentials, persist the command or output, or retry commands. The remote OS and services may still log them. Do not put secrets in commands. Leaving the page or locking requests cancellation; closing a channel is not process termination or rollback.
 

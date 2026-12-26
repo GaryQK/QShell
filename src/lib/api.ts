@@ -59,6 +59,7 @@ export interface ConfigHost {
 
 export type Question =
   | { kind: "hostKey"; address: string; port: number; algorithm: string; fingerprint: string; previous: string[] }
+  | { kind: "command"; host: string; command: string }
   | { kind: "password"; host: string; username: string; retry: boolean }
   | { kind: "passphrase"; host: string; retry: boolean }
   | { kind: "keyboard"; host: string; name: string; instructions: string; fields: { label: string; echo: boolean }[] };

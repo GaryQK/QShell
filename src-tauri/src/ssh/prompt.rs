@@ -31,6 +31,8 @@ pub enum Question {
         /// Fingerprints trusted before. Non-empty means the key has changed.
         previous: Vec<String>,
     },
+    /// A proxy command that did not come from this device.
+    Command { host: String, command: String },
     Password { host: String, username: String, retry: bool },
     Passphrase { host: String, retry: bool },
     Keyboard { host: String, name: String, instructions: String, fields: Vec<Field> },

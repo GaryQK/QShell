@@ -64,6 +64,13 @@ pub fn run() {
                 None => app.path().app_data_dir()?,
             };
             std::fs::create_dir_all(&dir)?;
+            // Host names and the audit log are not encrypted, so keep other users
+            // of this computer out. On Windows the profile folder already does.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+            }
             // Left over from uploads that never finished.
             let _ = std::fs::remove_dir_all(dir.join(commands::STAGING));
             let db = Arc::new(db::Db::open(&dir.join("qshell.db"))?);

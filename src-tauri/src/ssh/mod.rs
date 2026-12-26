@@ -21,7 +21,7 @@ use crate::{
     db::Db,
     error::{Error, Result},
     hosts::{self, AuthKind, HostSecret},
-    proxies::{self, Proxy},
+    proxies::{self, Proxy, ProxyKind},
     vault::Vault,
 };
 
@@ -43,6 +43,7 @@ pub fn endpoint(db: &Db, vault: &Vault, proxy: &Proxy) -> Result<ProxyEndpoint> 
         port: proxy.port,
         username: proxy.username.clone(),
         password: proxies::password(db, vault, &proxy.id)?.unwrap_or_default(),
+        approved: proxy.kind != ProxyKind::Command || proxies::is_approved(db, &proxy.address)?,
     })
 }
 

@@ -379,8 +379,7 @@ impl Docker {
             }).await.map_err(|_| Error::Timeout)?;
         }
         let (response, link) = self.send(connection, sudo, target, method, path, body).await?;
-        let bytes = response
-            .into_body()
+        let bytes = http_body_util::Limited::new(response.into_body(), 64 * 1024 * 1024)
             .collect()
             .await
             .map_err(|e| Error::Command(e.to_string()))?

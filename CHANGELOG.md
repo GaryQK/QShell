@@ -2,6 +2,8 @@
 
 ## 0.1.1
 
+- Security fixes for pasting, proxy commands and sudo passwords. Updating is recommended for everyone.
+- Proxy commands need approval once on each device, including those saved before this version.
 - Folders with many small files download and delete much faster, because files are handled side by side. A broken file channel is replaced once for all of them.
 - Faster over distant connections: large folders are read many entries at a time, uploads keep more data under way, and Docker access is found with fewer round trips.
 - Less work while idle: the metrics panel redraws only when readings change, and not at all while the window is minimized or in the tray. Monitoring and alerts continue.

@@ -15,7 +15,7 @@ use zeroize::Zeroizing;
 use crate::{
     error::{Error, Result},
     sftp::transfer::quote,
-    ssh::client::{Connection, ExecOutput},
+    ssh::client::{Connection, ExecOutput, Peer},
 };
 
 /// How this login can become root.
@@ -48,15 +48,18 @@ pub(crate) async fn root(connection: &Connection) -> Result<Root> {
 }
 
 /// Manually entered sudo passwords. SSH passwords stay on their own connection.
+/// Each is kept with the server that accepted it, since a host entry can be
+/// changed to point to a different machine.
 #[derive(Default)]
-pub struct Sudo(Mutex<HashMap<String, Zeroizing<String>>>);
+pub struct Sudo(Mutex<HashMap<String, (Peer, Zeroizing<String>)>>);
 
 impl Sudo {
-    fn get(&self, target: &str) -> Option<Zeroizing<String>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).get(target).cloned()
+    fn get(&self, target: &str, peer: &Peer) -> Option<Zeroizing<String>> {
+        let map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(target).filter(|(known, _)| known == peer).map(|(_, password)| password.clone())
     }
 
-    fn put(&self, target: &str, password: Option<Zeroizing<String>>) {
+    fn put(&self, target: &str, password: Option<(Peer, Zeroizing<String>)>) {
         let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
         match password {
             Some(password) => map.insert(target.into(), password),
@@ -82,14 +85,14 @@ impl Sudo {
             self.put(target, None);
             return Err(Error::WrongPassword);
         }
-        self.put(target, Some(password));
+        self.put(target, Some((connection.peer.clone(), password)));
         Ok(())
     }
 
     /// Prefer an explicitly unlocked sudo credential. Never copy a login password
     /// into the target-wide cache: reconnecting must start with a fresh candidate.
     pub async fn password(&self, connection: &Connection, target: &str) -> Result<Zeroizing<String>> {
-        if let Some(password) = self.get(target) {
+        if let Some(password) = self.get(target, &connection.peer) {
             return Ok(password);
         }
         // Docker starts several requests together. Share one check per SSH

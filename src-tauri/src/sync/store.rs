@@ -380,6 +380,7 @@ mod tests {
                 port,
                 username: "proxyuser".into(),
                 password: "proxypass".into(),
+                approved: true,
             };
             let inside = config("webdav:8080", "sync-pass", &path);
             sync(&b.0, &b.1, &inside, Some(&proxy)).await.unwrap_or_else(|e| panic!("{kind:?}: {e}"));

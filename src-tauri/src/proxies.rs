@@ -8,6 +8,7 @@ use crate::{
 };
 
 const META_DEFAULT: &str = "default_proxy";
+const META_APPROVED: &str = "approved_commands";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -161,7 +162,41 @@ pub fn save(db: &Db, vault: &Vault, input: ProxyInput) -> Result<Proxy> {
         }
         tx.commit()?;
     }
+    if command {
+        // Typed here, so there is nothing left to ask.
+        approve(db, address)?;
+    }
     get(db, &id)
+}
+
+fn fingerprint(command: &str) -> String {
+    ring::digest::digest(&ring::digest::SHA256, command.as_bytes())
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn approved(db: &Db) -> Result<Vec<String>> {
+    let stored = meta_get(&db.conn(), META_APPROVED)?;
+    Ok(stored.map(|raw| serde_json::from_slice(&raw)).transpose()?.unwrap_or_default())
+}
+
+/// Whether this exact command may run on this device. Proxies also arrive by
+/// sync, import and pairing, and those must not start programs unseen. The
+/// approval is therefore never synced.
+pub fn is_approved(db: &Db, command: &str) -> Result<bool> {
+    Ok(approved(db)?.contains(&fingerprint(command)))
+}
+
+pub fn approve(db: &Db, command: &str) -> Result<()> {
+    let mut commands = approved(db)?;
+    let new = fingerprint(command);
+    if !commands.contains(&new) {
+        commands.push(new);
+        meta_set(&db.conn(), META_APPROVED, &serde_json::to_vec(&commands)?)?;
+    }
+    Ok(())
 }
 
 /// Refuses while hosts still use the proxy. Falling back to a direct connection

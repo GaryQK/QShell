@@ -13,6 +13,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import AppDialog from "@/components/ui/AppDialog.vue";
 import { useTerminalConnection } from "./connection";
 import { oscDirectory } from "@/lib/directories";
+import { cleanPaste, hasSeveralLines } from "@/lib/paste";
 import { useDataStore } from "@/stores/data";
 import { i18n } from "@/i18n";
 import { shellQuote } from "@/lib/format";
@@ -134,10 +135,20 @@ term.onSelectionChange(() => {
 });
 
 function insert(text: string) {
+  text = cleanPaste(text);
   if (!text || props.session.status !== "open") return;
-  // Several lines may run at once in shells without bracketed paste.
-  if (s.confirmPaste && /[\r\n]/.test(text.trim()) && !term.modes.bracketedPasteMode) pasting.value = text;
+  // Several lines may run at once in shells without bracketed paste. When typing
+  // goes to other panes as well, their shells may differ from this one.
+  const broadcast = sessions.broadcast.includes(sessions.tabOf(props.session));
+  const guarded = term.modes.bracketedPasteMode && !broadcast;
+  if (s.confirmPaste && hasSeveralLines(text) && !guarded) pasting.value = text;
   else term.paste(text);
+}
+/** Pastes that bypass our shortcuts, such as Shift+Insert or a middle click. */
+function onNativePaste(event: ClipboardEvent) {
+  event.preventDefault();
+  event.stopPropagation();
+  if (data.vault?.unlocked !== false) insert(event.clipboardData?.getData("text/plain") ?? "");
 }
 async function paste() {
   if (props.session.status !== "open") return;
@@ -182,7 +193,7 @@ function selectionToBuffer(cut: boolean) {
 }
 function execute() {
   if (!command.value.trim() || props.session.status !== "open") return;
-  const text = command.value;
+  const text = cleanPaste(command.value);
   if (!/^\s|password|token|passwd|secret|authorization|api[-_]?key|--password|\s-p\S/i.test(text) && history.value.at(-1) !== text) history.value.push(text);
   if (history.value.length > 100) history.value.shift();
   cursor = history.value.length;
@@ -315,7 +326,7 @@ watch(() => [settings.font, s.fontSize, s.lineHeight, s.cursorBlink, s.cursorSty
       <span class="flex-1 truncate">{{ session.title }}</span>
       <button class="icon-btn size-6!" :aria-label="$t('terminal.closePane')" @click="sessions.close(session.id)"><X :size="13" /></button>
     </div>
-    <div class="relative min-h-0 flex-1 py-2 pl-3"><div ref="box" class="h-full" @contextmenu.prevent="onContextMenu" /></div>
+    <div class="relative min-h-0 flex-1 py-2 pl-3"><div ref="box" @paste.capture="onNativePaste" class="h-full" @contextmenu.prevent="onContextMenu" /></div>
 
     <form v-if="searching" class="q-card absolute top-3 right-2 z-10 flex max-w-[96%] items-center gap-1 bg-raised! p-1.5" @submit.prevent="find()" @keydown.esc="closeSearch">
       <input ref="searchBox" v-model="query" class="q-input h-8! w-52! min-w-0" :placeholder="$t('terminal.search')" :aria-label="$t('terminal.search')" @input="find(false, true)" :aria-invalid="invalid" :class="{ 'border-danger!': invalid }" />

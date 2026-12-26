@@ -185,7 +185,8 @@ async fn proxies_reach_a_private_host_by_name() {
                 port,
                 username: "proxyuser".into(),
                 password: pass.into(),
-            }),
+            approved: true,
+        }),
             hops: vec![target("ssh-private", 22, AuthKind::Password, password(PASSWORD))],
         };
         let host = run(route("proxypass"), Script::new(&[])).await;
@@ -214,6 +215,7 @@ async fn jump_host_works_alone_and_behind_a_proxy() {
             port: 22080,
             username: "proxyuser".into(),
             password: "proxypass".into(),
+            approved: true,
         }),
         hops: vec![target("ssh-jump", 22, AuthKind::Password, password(PASSWORD)), last()],
     };
@@ -1329,6 +1331,7 @@ async fn proxy_command_carries_the_connection() {
             port: 0,
             username: String::new(),
             password: String::new(),
+            approved: true,
         }),
         hops: vec![target("ssh-private", 22, AuthKind::Password, password(PASSWORD))],
     };
@@ -1383,7 +1386,7 @@ mod forward_tests {
         assert!(TcpStream::connect(("127.0.0.1", 28101)).await.is_err(), "the port must close");
 
         let (_c, cancel, _task) = start(22025, ForwardKind::Dynamic, 28102, "", 0).await;
-        let socks = ProxyEndpoint { kind: ProxyKind::Socks5, address: "127.0.0.1".into(), port: 28102, username: String::new(), password: String::new() };
+        let socks = ProxyEndpoint { kind: ProxyKind::Socks5, address: "127.0.0.1".into(), port: 28102, username: String::new(), password: String::new(), approved: true };
         assert_eq!(banner(dial(Some(&socks), "ssh-private", 22).await.unwrap()).await, "SSH-2.0-");
         assert!(matches!(dial(Some(&socks), "ssh-private", 1).await, Err(Error::Proxy(_))));
         cancel.cancel();
@@ -1659,4 +1662,73 @@ mod reuse_tests {
         assert_eq!(elevated(&connection).await, 0, "a lock must end elevated programs");
         get("/version").await.unwrap();
     }
+}
+
+/// A host entry can be changed to point to another machine. The sudo password
+/// typed for the first one must not reach the second.
+#[tokio::test]
+#[ignore = "needs the servers in docker/test"]
+async fn sudo_password_stays_with_its_server() {
+    let sudo = crate::ops::Sudo::default();
+    let open = async |port| {
+        let host = target("127.0.0.1", port, AuthKind::Password, password(PASSWORD));
+        let connection =
+            connect(Arc::new(Db::in_memory()), Script::new(&[]), direct(host)).await.unwrap();
+        *connection.login_password.lock().await = None;
+        connection
+    };
+    let first = open(22026).await;
+    sudo.unlock(&first, "host", PASSWORD.into()).await.unwrap();
+    assert!(sudo.password(&first, "host").await.is_ok());
+    let second = open(22029).await;
+    assert!(matches!(sudo.password(&second, "host").await, Err(Error::NeedsSudo)));
+}
+
+/// Files and pairing codes from other people can hold a proxy command. It must
+/// not run before the user has seen it.
+#[tokio::test]
+async fn imported_command_needs_approval() {
+    use crate::{hosts, proxies, sync, vault};
+    let device = || {
+        let db = Db::in_memory();
+        let vault = vault::Vault::new(Box::new(vault::tests::MemoryStore::default()));
+        vault.initialize(&db).unwrap();
+        (Arc::new(db), vault)
+    };
+    let mark = std::env::temp_dir().join(format!("qshell-{}", uuid::Uuid::new_v4()));
+    let command = format!("echo ran > {}", mark.display());
+    let (from, from_vault) = device();
+    let proxy = serde_json::json!({ "kind": "command", "address": command, "port": 0 });
+    let proxy = proxies::save(&from, &from_vault, serde_json::from_value(proxy).unwrap()).unwrap();
+    assert!(proxies::is_approved(&from, &command).unwrap(), "typed on this device");
+    let host = serde_json::json!({
+        "name": "Shared", "address": "example.com", "port": 22, "username": "root",
+        "auth": "ask", "proxy": proxy.id,
+    });
+    hosts::save(&from, &from_vault, serde_json::from_value(host).unwrap()).unwrap();
+
+    let (db, vault) = device();
+    sync::merge(&db, &vault, sync::collect(&from, &from_vault, true).unwrap(), true).unwrap();
+    let host = hosts::list(&db).unwrap().remove(0);
+    let proxy = proxies::get(&db, &proxy.id).unwrap();
+
+    // The latency and proxy tests never ask, so they must refuse.
+    let endpoint = crate::ssh::endpoint(&db, &vault, &proxy).unwrap();
+    let refused = crate::ssh::dial::dial(Some(&endpoint), "example.com", 22).await;
+    assert!(matches!(refused, Err(Error::CommandNotApproved)));
+
+    let no = Script::new(&[None]);
+    let result = crate::ssh::Sessions::default().get(&db, &vault, no.clone(), &host.id).await;
+    assert!(matches!(result, Err(Error::Cancelled)));
+    assert!(matches!(&no.asked()[..], [Question::Command { command: shown, .. }] if *shown == command));
+    assert!(!mark.exists(), "the command ran without approval");
+
+    let yes = Script::new(&[Some("run")]);
+    let sessions = crate::ssh::Sessions::default();
+    let run = sessions.get(&db, &vault, yes, &host.id);
+    let _ = timeout(Duration::from_secs(10), run).await;
+    assert!(mark.exists(), "an approved command runs");
+    assert!(proxies::is_approved(&db, &command).unwrap());
+    assert!(!proxies::is_approved(&db, &format!("{command} ")).unwrap(), "a changed one asks again");
+    let _ = std::fs::remove_file(&mark);
 }

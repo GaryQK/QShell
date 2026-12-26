@@ -326,6 +326,10 @@ pub async fn watch(
         };
         match message {
             Some(ChannelMsg::Data { data }) => {
+                if buffer.len() + data.len() > 4 * 1024 * 1024 {
+                    let _ = channel.close().await;
+                    return Err(Error::Ssh("the server sent an endless line".into()));
+                }
                 buffer.extend_from_slice(&data);
                 while let Some(end) = buffer.iter().position(|b| *b == b'\n') {
                     let line: Vec<u8> = buffer.drain(..=end).collect();

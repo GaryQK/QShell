@@ -31,6 +31,8 @@ pub struct ProxyEndpoint {
     pub port: u16,
     pub username: String,
     pub password: String,
+    /// A command must be approved on this device before it may run.
+    pub approved: bool,
 }
 
 fn failed(message: impl Into<String>) -> Error {
@@ -52,6 +54,9 @@ pub async fn dial(
 ) -> Result<Box<dyn Stream>> {
     match proxy {
         Some(proxy) if proxy.kind == ProxyKind::Command => {
+            if !proxy.approved {
+                return Err(Error::CommandNotApproved);
+            }
             Ok(Box::new(run_command(&proxy.address, bare(host), port)?))
         }
         _ => Ok(Box::new(dial_tcp(proxy, host, port).await?)),

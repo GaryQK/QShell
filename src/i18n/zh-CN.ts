@@ -513,7 +513,7 @@ export default {
   },
   audit: {
     vault_unlock: "解锁保险库", vault_unlock_failed: "解锁失败", vault_password_set: "设置主密码", vault_password_removed: "停用主密码",
-    host_create: "添加主机", host_update: "修改主机", host_delete: "删除主机", host_import: "导入主机", hostkey_trusted: "信任服务器密钥", hostkey_replaced: "替换服务器密钥",
+    host_create: "添加主机", host_update: "修改主机", host_delete: "删除主机", host_import: "导入主机", proxy_command_approved: "允许代理命令", hostkey_trusted: "信任服务器密钥", hostkey_replaced: "替换服务器密钥",
     ssh_connect: "连接", ssh_connect_failed: "连接失败", file_delete: "删除远程文件", process_kill: "结束进程", service_action: "控制服务", crontab_save: "修改定时任务",
     docker_call: "Docker 操作", docker_compose: "Compose 操作", forward_start: "开启端口转发", sync_export: "导出加密文件", sync_import: "导入加密文件",
     sync_pairing_shown: "显示配对码", sync_paired: "配对设备", sync_deploy: "部署同步服务",
@@ -570,6 +570,7 @@ export default {
     keyNew: "首次连接此服务器", keyNewBody: "请核对指纹是否与服务器一致，确认后会记住它。",
     keyChanged: "服务器密钥已改变", keyChangedBody: "可能是服务器重装过，也可能有人在冒充它。请先向管理员确认，再替换。",
     trust: "信任并连接", replaceKey: "替换并连接",
+    command: "允许在这台电脑上运行命令？", commandBody: "连接 {host} 时要运行下面的命令。它可能来自同步、导入或配对。如果不认识，请取消。", runCommand: "信任并运行",
     password: "登录 {host}", passphrase: "解锁 {host} 的私钥", keyboard: "验证 {host}", retry: "不正确，请重试。",
   },
   terminal: {
@@ -588,6 +589,7 @@ export default {
     forward_denied: "SSH 服务器拒绝端口转发，请检查服务端转发权限或远程端口占用情况。",
     auth_failed: "登录被拒绝，请检查用户名和凭证。", host_key_rejected: "未信任服务器密钥，连接已取消。", cancelled: "已取消。",
     timeout_mobile: "连接超时。如果服务器在局域网内，请在系统设置中允许 QShell 访问本地网络。",
+    command_not_approved: "此代理要运行一条未经确认的命令。请先正常连接一次使用它的主机，核对命令后再测试。",
     timeout: "连接超时，请检查地址、端口和网络。", io: "网络或文件错误：{message}", proxy: "代理连接失败：{message}",
     invalid_key: "无法读取私钥：{message}", agent: "无法使用 SSH Agent：{message}", wrong_password: "密码不正确。",
     vault_locked: "保险库已锁定。", vault_key_lost: "系统密钥链中找不到保险库密钥。为避免数据丢失，QShell 没有创建新密钥。请恢复密钥链后重试。",

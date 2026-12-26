@@ -32,6 +32,9 @@ use crate::{
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_ATTEMPTS: usize = 3;
+/// Far more than any command here prints. A hostile server could otherwise
+/// fill the memory of this computer.
+const MAX_OUTPUT: usize = 64 * 1024 * 1024;
 
 /// One hop: everything needed to reach and log in to a server.
 #[derive(Clone)]
@@ -243,6 +246,12 @@ impl Connection {
         let mut output = ExecOutput { stdout: vec![], stderr: vec![], code: None };
         while let Some(message) = channel.wait().await {
             match message {
+                ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }
+                    if output.stdout.len() + output.stderr.len() + data.len() > MAX_OUTPUT =>
+                {
+                    let _ = channel.close().await;
+                    return Err(Error::Ssh("the server sent too much output".into()));
+                }
                 ChannelMsg::Data { data } => output.stdout.extend_from_slice(&data),
                 ChannelMsg::ExtendedData { data, .. } => output.stderr.extend_from_slice(&data),
                 ChannelMsg::ExitStatus { exit_status } => output.code = Some(exit_status),
@@ -259,8 +268,21 @@ impl Connection {
 pub async fn connect(
     db: Arc<Db>,
     prompter: Arc<dyn Prompter>,
-    route: Route,
+    mut route: Route,
 ) -> Result<Arc<Connection>> {
+    if let (Some(proxy), Some(hop)) = (&mut route.proxy, route.hops.first()) {
+        if !proxy.approved {
+            let question =
+                Question::Command { host: hop.label.clone(), command: proxy.address.clone() };
+            let answer = prompter.ask(question).await;
+            if answer.is_none_or(|a| a.first().map(String::as_str) != Some("run")) {
+                return Err(Error::Cancelled);
+            }
+            crate::proxies::approve(&db, &proxy.address)?;
+            db.audit("proxy.command_approved", &hop.label, "")?;
+            proxy.approved = true;
+        }
+    }
     let mut previous: Option<Arc<Connection>> = None;
     for hop in route.hops {
         let stream: Box<dyn Stream> = match &previous {
